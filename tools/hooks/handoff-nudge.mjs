@@ -93,11 +93,12 @@ function stop() {
 }
 
 // The handoff line: its own setting (CLAUDE_HANDOFF_LINE, else 240k), not a share of the compact window. It moves
-// earlier only to leave NOTE_ROOM before the window, and later only to sit GROWTH past the session's start.
+// earlier only to leave NOTE_ROOM before the window, and later only to sit GROWTH past the session's start. The
+// window wins: a session that starts within GROWTH + NOTE_ROOM of it gets the line NOTE_ROOM under the window.
 function handoffLine(window, start) {
   const fromEnv = Number(process.env.CLAUDE_HANDOFF_LINE);
   const own = fromEnv > 0 ? fromEnv : HANDOFF_AT;
-  return Math.max(Math.min(own, window - NOTE_ROOM), start + GROWTH);
+  return Math.min(Math.max(own, start + GROWTH), window - NOTE_ROOM);
 }
 
 // The auto-compact window this session really has: the env var, else the user settings' per-model

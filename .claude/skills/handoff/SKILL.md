@@ -10,7 +10,8 @@ The note lets the owner `/clear` and carry on in a fresh session, at the PC or t
 A Stop hook (`tools/hooks/handoff-nudge.mjs`) asks for one once the conversation passes the handoff line: 240k
 (`CLAUDE_HANDOFF_LINE` overrides it), a setting of its own apart from the auto-compact window. It moves earlier only
 to stay 60k under the session's real window (the env var, else the model's `autoCompactWindow` in
-`~/.claude/settings.json`, else 200k), and later only to sit 50k past the first model call.
+`~/.claude/settings.json`, else 200k), and later only to sit 50k past the first model call. The window wins: a
+session that starts within 110k of it gets the line 60k under it.
 
 `node tools/handoff-notes.mjs` (Windows `node`) keeps the notes in `.handoff/` at the main checkout. Every worktree's
 sessions share that folder, and it is git-ignored, so notes are never committed or pushed.
