@@ -17,11 +17,11 @@ const result = (id, text) => ({ type: "user", message: { content: [{ type: "tool
 const notification = (id) =>
   owner(`<task-notification>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n</task-notification>`);
 
-function stop(entries, { session = randomUUID(), window = "200000" } = {}) {
+function stop(entries, { session = randomUUID(), window = "200000", env = {} } = {}) {
   const transcript = path.join(mkdtempSync(path.join(os.tmpdir(), "genome-handoff-")), "t.jsonl");
   writeFileSync(transcript, entries.map((e) => JSON.stringify(e)).join("\n"));
   return runHook("handoff-nudge.mjs", { hook_event_name: "Stop", session_id: session, transcript_path: transcript, cwd: os.tmpdir() }, {
-    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: window },
+    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: window, ...env },
   });
 }
 
@@ -51,6 +51,45 @@ test("asks again after a compaction brings the context back under the line", () 
 test("the line follows the auto-compact window setting", () => {
   assert.equal(stop([owner("a"), said(59_000)], { window: "100000" }).status, 0);
   assert.equal(stop([owner("a"), said(61_000)], { window: "100000" }).status, 2);
+});
+
+// A Stop with the latest call on `model` and a throwaway home folder holding `settings`; the env var is blank
+// unless given, so a real session's window can't leak in.
+function stopWithSettings(tokens, { model = "claude-opus-5-5", settings, window = "" } = {}) {
+  const home = mkdtempSync(path.join(os.tmpdir(), "genome-home-"));
+  if (settings) writeFiles(home, { ".claude/settings.json": JSON.stringify(settings) });
+  const call = said(tokens);
+  call.message.model = model;
+  return stop([owner("a"), call], { window, env: { HOME: home, USERPROFILE: home } });
+}
+
+const opus400 = { modelSettings: { "claude-opus-5-5": { autoCompactWindow: 400_000 } } };
+
+test("without the env var, the model's window in user settings sets the line", () => {
+  assert.equal(stopWithSettings(239_000, { settings: opus400 }).status, 0);
+  const r = stopWithSettings(250_000, { settings: opus400 });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /\(240k/);
+});
+
+test("a [1m]-suffixed model id finds its base entry", () => {
+  const model = "claude-opus-5-5[1m]";
+  assert.equal(stopWithSettings(200_000, { model, settings: opus400 }).status, 0);
+  assert.equal(stopWithSettings(250_000, { model, settings: opus400 }).status, 2);
+});
+
+test("the env var wins over user settings", () => {
+  const r = stopWithSettings(200_000, { settings: opus400, window: "300000" });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /\(180k/);
+});
+
+test("no settings entry for the model, or no readable settings, falls back to 200k", () => {
+  const other = { model: "claude-sonnet-5-5", settings: opus400 };
+  assert.equal(stopWithSettings(119_000, other).status, 0);
+  assert.equal(stopWithSettings(121_000, other).status, 2);
+  assert.equal(stopWithSettings(119_000).status, 0);
+  assert.equal(stopWithSettings(121_000).status, 2);
 });
 
 test("waits for background work to finish, then asks on the turn after its notification", () => {
