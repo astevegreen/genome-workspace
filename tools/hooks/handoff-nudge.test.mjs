@@ -17,40 +17,65 @@ const result = (id, text) => ({ type: "user", message: { content: [{ type: "tool
 const notification = (id) =>
   owner(`<task-notification>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n</task-notification>`);
 
-function stop(entries, { session = randomUUID(), window = "200000", env = {} } = {}) {
+// `start` is what the session's first model call read; the window is this repo's 300k unless a test says otherwise, and
+// the line override is blank so a real session's can't leak in.
+function stop(entries, { session = randomUUID(), window = "300000", start = 40_000, env = {} } = {}) {
   const transcript = path.join(mkdtempSync(path.join(os.tmpdir(), "genome-handoff-")), "t.jsonl");
-  writeFileSync(transcript, entries.map((e) => JSON.stringify(e)).join("\n"));
+  writeFileSync(transcript, [said(start), ...entries].map((e) => JSON.stringify(e)).join("\n"));
   return runHook("handoff-nudge.mjs", { hook_event_name: "Stop", session_id: session, transcript_path: transcript, cwd: os.tmpdir() }, {
-    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: window, ...env },
+    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: window, CLAUDE_HANDOFF_LINE: "", ...env },
   });
 }
 
-test("stays quiet below 60% of the auto-compact window", () => {
-  const r = stop([owner("Add the depth check."), said(119_000)]);
+// The line sits at `line`: quiet 1k under it, asking 1k over it.
+function assertLine(line, run) {
+  assert.equal(run(line - 1_000).status, 0, `quiet under ${line}`);
+  const r = run(line + 1_000);
+  assert.equal(r.status, 2, `asks over ${line}`);
+  assert.ok(r.stderr.includes(`past the handoff line (${line / 1000}k`), r.stderr);
+}
+
+const atWindow = (window, options = {}) => (tokens) => stop([owner("a"), said(tokens)], { window, ...options });
+
+test("stays quiet below the 240k handoff line", () => {
+  const r = stop([owner("Add the depth check."), said(239_000)]);
   assert.equal(r.status, 0);
   assert.equal(r.stdout + r.stderr, "");
 });
 
 test("past the line, sends Claude back to write the handoff, once per session", () => {
   const session = randomUUID();
-  const r = stop([owner("Add the depth check."), said(125_000)], { session });
+  const r = stop([owner("Add the depth check."), said(245_000)], { session });
   assert.equal(r.status, 2);
-  assert.match(r.stderr, /125k tokens, past the handoff line \(120k/);
+  assert.match(r.stderr, /245k tokens, past the handoff line \(240k: the handoff line, held 60k under the 300k/);
+  assert.match(r.stderr, /50k past the 40k this session started at/);
   assert.match(r.stderr, /\/handoff/);
   assert.match(r.stderr, /write no note: put future work on docs\/follow-ups\.md, close this session's own open notes/);
-  assert.equal(stop([owner("Go on."), said(130_000)], { session }).status, 0, "already asked in this session");
+  assert.equal(stop([owner("Go on."), said(250_000)], { session }).status, 0, "already asked in this session");
 });
 
 test("asks again after a compaction brings the context back under the line", () => {
   const session = randomUUID();
-  assert.equal(stop([owner("a"), said(125_000)], { session }).status, 2);
+  assert.equal(stop([owner("a"), said(245_000)], { session }).status, 2);
   assert.equal(stop([owner("b"), said(40_000)], { session }).status, 0);
-  assert.equal(stop([owner("c"), said(125_000)], { session }).status, 2);
+  assert.equal(stop([owner("c"), said(245_000)], { session }).status, 2);
 });
 
-test("the line follows the auto-compact window setting", () => {
-  assert.equal(stop([owner("a"), said(59_000)], { window: "100000" }).status, 0);
-  assert.equal(stop([owner("a"), said(61_000)], { window: "100000" }).status, 2);
+test("a bigger window doesn't move the line past 240k", () => {
+  assertLine(240_000, atWindow("400000"));
+});
+
+test("a smaller window moves the line to 60k under it", () => {
+  assertLine(190_000, atWindow("250000"));
+});
+
+test("CLAUDE_HANDOFF_LINE overrides the 240k line, still 60k under the window", () => {
+  assertLine(200_000, atWindow("300000", { env: { CLAUDE_HANDOFF_LINE: "200000" } }));
+  assertLine(240_000, atWindow("300000", { env: { CLAUDE_HANDOFF_LINE: "280000" } }));
+});
+
+test("the line sits at least 50k past the session's first call", () => {
+  assertLine(250_000, atWindow("300000", { start: 200_000 }));
 });
 
 // A Stop with the latest call on `model` and a throwaway home folder holding `settings`; the env var is blank
@@ -63,53 +88,43 @@ function stopWithSettings(tokens, { model = "claude-opus-5-5", settings, window 
   return stop([owner("a"), call], { window, env: { HOME: home, USERPROFILE: home } });
 }
 
-const opus400 = { modelSettings: { "claude-opus-5-5": { autoCompactWindow: 400_000 } } };
+const opus280 = { modelSettings: { "claude-opus-5-5": { autoCompactWindow: 280_000 } } };
 
-test("without the env var, the model's window in user settings sets the line", () => {
-  assert.equal(stopWithSettings(239_000, { settings: opus400 }).status, 0);
-  const r = stopWithSettings(250_000, { settings: opus400 });
-  assert.equal(r.status, 2);
-  assert.match(r.stderr, /\(240k/);
+test("without the env var, the model's window in user settings bounds the line", () => {
+  assertLine(220_000, (tokens) => stopWithSettings(tokens, { settings: opus280 }));
 });
 
 test("a [1m]-suffixed model id finds its base entry", () => {
-  const model = "claude-opus-5-5[1m]";
-  assert.equal(stopWithSettings(200_000, { model, settings: opus400 }).status, 0);
-  assert.equal(stopWithSettings(250_000, { model, settings: opus400 }).status, 2);
+  assertLine(220_000, (tokens) => stopWithSettings(tokens, { model: "claude-opus-5-5[1m]", settings: opus280 }));
 });
 
 test("the env var wins over user settings", () => {
-  const r = stopWithSettings(200_000, { settings: opus400, window: "300000" });
-  assert.equal(r.status, 2);
-  assert.match(r.stderr, /\(180k/);
+  assertLine(190_000, (tokens) => stopWithSettings(tokens, { settings: opus280, window: "250000" }));
 });
 
-test("no settings entry for the model, or no readable settings, falls back to 200k", () => {
-  const other = { model: "claude-sonnet-5-5", settings: opus400 };
-  assert.equal(stopWithSettings(119_000, other).status, 0);
-  assert.equal(stopWithSettings(121_000, other).status, 2);
-  assert.equal(stopWithSettings(119_000).status, 0);
-  assert.equal(stopWithSettings(121_000).status, 2);
+test("no settings entry for the model, or no readable settings, falls back to a 200k window", () => {
+  assertLine(140_000, (tokens) => stopWithSettings(tokens, { model: "claude-sonnet-5-5", settings: opus280 }));
+  assertLine(140_000, (tokens) => stopWithSettings(tokens));
 });
 
 test("waits for background work to finish, then asks on the turn after its notification", () => {
   const session = randomUUID();
   const launched = [
     owner("Run the fuzz."),
-    said(125_000, [toolUse("toolu_A1", "Bash", { command: "pytest tests/", run_in_background: true })]),
+    said(245_000, [toolUse("toolu_A1", "Bash", { command: "pytest tests/", run_in_background: true })]),
     result("toolu_A1", "Command running in background with ID: b1"),
-    said(125_000),
+    said(245_000),
   ];
   assert.equal(stop(launched, { session }).status, 0, "the fuzz run is still going");
-  assert.equal(stop([...launched, notification("toolu_A1"), said(126_000)], { session }).status, 2);
+  assert.equal(stop([...launched, notification("toolu_A1"), said(246_000)], { session }).status, 2);
 });
 
 test("a foreground command whose output mentions background work doesn't hold it", () => {
   const r = stop([
     owner("Search the logs."),
-    said(125_000, [toolUse("toolu_B1", "Bash", { command: "grep background log.txt" })]),
+    said(245_000, [toolUse("toolu_B1", "Bash", { command: "grep background log.txt" })]),
     result("toolu_B1", "Command running in background with ID: old"),
-    said(125_000),
+    said(245_000),
   ]);
   assert.equal(r.status, 2);
 });
@@ -117,9 +132,9 @@ test("a foreground command whose output mentions background work doesn't hold it
 test("doesn't ask when this turn already saved a handoff", () => {
   const r = stop([
     owner("/handoff"),
-    said(125_000, [toolUse("toolu_C1", "Bash", { command: "node tools/handoff-notes.mjs save .handoff/card-draw.md" })]),
+    said(245_000, [toolUse("toolu_C1", "Bash", { command: "node tools/handoff-notes.mjs save .handoff/card-draw.md" })]),
     result("toolu_C1", "saved FRESH1-card-draw.md"),
-    said(125_000),
+    said(245_000),
   ]);
   assert.equal(r.status, 0);
 });

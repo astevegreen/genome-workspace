@@ -1,7 +1,7 @@
 // Stop and SessionStart hook for the /handoff skill (the notes themselves: tools/handoff-notes.mjs).
-// Stop: once the conversation passes 60% of the auto-compact window, send Claude back to write a handoff
-// before the turn ends (exit 2). Fires once per session, and again only after the context drops below the
-// line (a compaction) and climbs past it again. Held while background work runs, so a note never says
+// Stop: once the conversation passes the handoff line (240k, its own setting; see handoffLine), send Claude back
+// to write a handoff before the turn ends (exit 2). Fires once per session, and again only after the context drops
+// below the line (a compaction) and climbs past it again. Held while background work runs, so a note never says
 // "still running".
 // SessionStart (startup, clear): file open notes that leave nothing to do, tell the owner about open notes, and
 // tell Claude which are over STALE_DAYS old so it can close the finished ones when asked.
@@ -11,7 +11,9 @@ import path from "node:path";
 import { readInput } from "./shared.mjs";
 import { openNotes, STALE_DAYS, storeDir, sweep } from "../handoff-notes.mjs";
 
-const SHARE = 0.6;
+const HANDOFF_AT = 240_000; // the handoff line, set apart from the compact window; CLAUDE_HANDOFF_LINE overrides it
+const NOTE_ROOM = 60_000; // never later than this before the window: compaction starts ~33k early, the note needs the rest
+const GROWTH = 50_000; // never sooner than this past the session's first call: a new note can't shrink that load
 const STALE_MS = 2 * 60 * 60 * 1000;
 const input = await readInput();
 if (input.hook_event_name === "SessionStart") sessionStart();
@@ -61,7 +63,9 @@ function stop() {
   } catch {
     process.exit(0);
   }
-  const line = Math.round(compactWindow(entries) * SHARE);
+  const window = compactWindow(entries);
+  const start = startSize(entries);
+  const line = handoffLine(window, start);
   const context = contextSize(entries);
   const dir = path.join(os.tmpdir(), "genome-handoff");
   const marker = path.join(dir, String(input.session_id).replace(/[^\w-]/g, ""));
@@ -77,13 +81,23 @@ function stop() {
 
   process.stderr.write(
     `The conversation is ${Math.round(context / 1000)}k tokens, past the handoff line ` +
-      `(${Math.round(line / 1000)}k, 60% of the auto-compact window). Before this turn ends, write a handoff ` +
+      `(${Math.round(line / 1000)}k: the handoff line, held ${NOTE_ROOM / 1000}k under the ` +
+      `${Math.round(window / 1000)}k auto-compact window and ${GROWTH / 1000}k past the ` +
+      `${Math.round(start / 1000)}k this session started at). Before this turn ends, write a handoff ` +
       `with the handoff skill (/handoff). If the tests are red, get them green first; a question you were about ` +
       `to ask the owner goes under Decide first. If the task is finished and nothing waits on the owner or a ` +
       `run, write no note: put future work on docs/follow-ups.md, close this session's own open notes, and ` +
       `tell the owner in one line that nothing is left to hand off.\n`,
   );
   process.exit(2);
+}
+
+// The handoff line: its own setting (CLAUDE_HANDOFF_LINE, else 240k), not a share of the compact window. It moves
+// earlier only to leave NOTE_ROOM before the window, and later only to sit GROWTH past the session's start.
+function handoffLine(window, start) {
+  const fromEnv = Number(process.env.CLAUDE_HANDOFF_LINE);
+  const own = fromEnv > 0 ? fromEnv : HANDOFF_AT;
+  return Math.max(Math.min(own, window - NOTE_ROOM), start + GROWTH);
 }
 
 // The auto-compact window this session really has: the env var, else the user settings' per-model
@@ -109,9 +123,19 @@ function compactWindow(entries) {
 function contextSize(entries) {
   for (let i = entries.length - 1; i >= 0; i--) {
     const usage = entries[i].type === "assistant" && entries[i].message?.usage;
-    if (usage) return (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
+    if (usage) return tokens(usage);
   }
   return 0;
+}
+
+// What the session's first model call read: the system prompt, tools, rules and first message, before any work.
+function startSize(entries) {
+  const first = entries.find((e) => e.type === "assistant" && e.message?.usage);
+  return first ? tokens(first.message.usage) : 0;
+}
+
+function tokens(usage) {
+  return (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
 }
 
 function textOf(content) {
