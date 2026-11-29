@@ -61,8 +61,7 @@ function stop() {
   } catch {
     process.exit(0);
   }
-  const window = Number(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) || 200_000;
-  const line = Math.round(window * SHARE);
+  const line = Math.round(compactWindow(entries) * SHARE);
   const context = contextSize(entries);
   const dir = path.join(os.tmpdir(), "genome-handoff");
   const marker = path.join(dir, String(input.session_id).replace(/[^\w-]/g, ""));
@@ -85,6 +84,25 @@ function stop() {
       `tell the owner in one line that nothing is left to hand off.\n`,
   );
   process.exit(2);
+}
+
+// The auto-compact window this session really has: the env var, else the user settings' per-model
+// `modelSettings.<model>.autoCompactWindow` for the model of the latest call, else Claude Code's 200k default.
+function compactWindow(entries) {
+  const fromEnv = Number(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW);
+  if (fromEnv > 0) return fromEnv;
+  const model = entries.findLast((e) => e.type === "assistant" && e.message?.model)?.message.model;
+  if (model) {
+    try {
+      const settings = JSON.parse(readFileSync(path.join(os.homedir(), ".claude", "settings.json"), "utf8"));
+      const base = String(model).replace(/\[.*\]$/, "");
+      const n = Number(settings.modelSettings?.[model]?.autoCompactWindow ?? settings.modelSettings?.[base]?.autoCompactWindow);
+      if (n > 0) return n;
+    } catch {
+      // unreadable settings: fall through to the default
+    }
+  }
+  return 200_000;
 }
 
 // What the latest model call read, cached or not.
