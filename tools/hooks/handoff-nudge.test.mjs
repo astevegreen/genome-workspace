@@ -75,7 +75,15 @@ test("CLAUDE_HANDOFF_LINE overrides the 240k line, still 60k under the window", 
 });
 
 test("the line sits at least 50k past the session's first call", () => {
-  assertLine(250_000, atWindow("300000", { start: 200_000 }));
+  assertLine(270_000, atWindow("400000", { start: 220_000 }));
+});
+
+test("a session that starts near the window gets the line 60k under it, not 50k past its start", () => {
+  const run = atWindow("200000", { start: 180_000 });
+  assert.equal(run(135_000).status, 0);
+  const r = run(185_000);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /140k/);
 });
 
 // A Stop with the latest call on `model` and a throwaway home folder holding `settings`; the env var is blank
