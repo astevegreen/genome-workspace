@@ -1,10 +1,30 @@
 // Shared helpers for the handoff tool tests (tools/*.test.mjs, tools/hooks/*.test.mjs).
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { after } from "node:test";
 
 export const HOOKS = import.meta.dirname;
+
+// Every folder tempDir makes is removed when the test file's tests end (each file is its own process).
+const made = [];
+after(() => {
+  for (const dir of made) {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 2 });
+    } catch {
+      // Windows may still hold a file open: a folder left behind never fails a test.
+    }
+  }
+});
+
+// A new temp folder named `prefix` plus random characters.
+export function tempDir(prefix) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
 
 // Run a hook script with `input` as its stdin JSON, the way Claude Code does.
 export function runHook(script, input, { args = [], env = {} } = {}) {
