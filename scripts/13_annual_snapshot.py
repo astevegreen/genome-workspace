@@ -180,6 +180,8 @@ def main() -> None:
         path = write_report(label, args.out_dir or rep_dir, old, new, rows)
         print(f"[{label}] {len(rows)} change(s): {path}")
         return
+    if args.out_dir:
+        parser.error("--out-dir goes with --old and --new (a full run writes to the sample's reports)")
 
     proc_dir = REPO_ROOT / "data" / "processed" / label
     ref_dir = REPO_ROOT / "data" / "reference"

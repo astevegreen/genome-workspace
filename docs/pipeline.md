@@ -116,8 +116,9 @@ one at the repo root.
 
 ## 6. PDF Copies of the Reports (Step 12)
 
-`run_sample.sh` ends by rendering that sample's reports, and `run_annual_checkup.sh` renders the couple reports after
-Step 8. To re-render by hand:
+`run_sample.sh` ends by rendering that sample's reports, and `run_annual_checkup.sh` ends by rendering every report
+directory again, after Step 8 and Step 13, so the PDFs include the couple and "what changed" reports. To re-render by
+hand:
 
 ```bash
 .venv-wsl/bin/python scripts/12_render_pdfs.py            # every directory under results/reports/
