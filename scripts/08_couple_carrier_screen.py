@@ -150,7 +150,8 @@ def scan_partner_gene_for_rare_coding_variants(
                     seen_vid.add(vid)
                     ab = (
                         round(ad[idx] / (ad[0] + ad[idx]), 3)
-                        if ad and len(ad) > idx and (ad[0] + ad[idx]) > 0
+                        if ad and len(ad) > idx and ad[0] is not None and ad[idx] is not None
+                        and (ad[0] + ad[idx]) > 0
                         else None
                     )
                     candidates.append({
@@ -183,6 +184,14 @@ def scan_partner_gene_for_rare_coding_variants(
         if af is None or af < 0.01:
             rare_protein_altering.append({**c, **vinfo, **g_info})
     return rare_protein_altering
+
+
+def _read_exonic_sv_tsv(path: Path) -> pd.DataFrame:
+    """Step 7's cnv_sv_exonic_clinical.tsv; it is a bare newline when no call overlapped a coding exon."""
+    try:
+        return pd.read_csv(path, sep="\t")
+    except pd.errors.EmptyDataError:
+        return pd.DataFrame()
 
 
 def _load_bam_summary(rep_dir: Path) -> dict[str, Any] | None:
@@ -521,8 +530,8 @@ def main() -> None:
         fem_hits, fem_artifacts, fem_novel_lofs = collect_partner_clinical_hits(
             fem_rep / "carrier_screen_enriched.json"
         )
-        male_sv = pd.read_csv(male_rep / "cnv_sv_exonic_clinical.tsv", sep="\t")
-        fem_sv = pd.read_csv(fem_rep / "cnv_sv_exonic_clinical.tsv", sep="\t")
+        male_sv = _read_exonic_sv_tsv(male_rep / "cnv_sv_exonic_clinical.tsv")
+        fem_sv = _read_exonic_sv_tsv(fem_rep / "cnv_sv_exonic_clinical.tsv")
 
         _, cds_by_gene = load_gencode_cds(REFERENCE_DIR / "gencode.v46.cds.nochr.bed.gz")
 
