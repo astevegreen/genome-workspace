@@ -1,0 +1,313 @@
+"""Run the pipeline shell scripts under bash against a fabricated repo tree with stub tools on PATH.
+
+The stubs (a fake .venv-wsl/bin/python, bcftools, bgzip, tabix, samtools) only record their arguments and write
+placeholder files, so these tests pin the step order and exit codes that docs/pipeline.md promises without any real
+data, tool or network access.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None,
+                                reason="needs a POSIX bash (the stubs are shebang scripts)")
+
+FAKE_PYTHON = """#!/usr/bin/env bash
+# Record "<script> <args>" and fail when the script's two-digit prefix is listed in $FAIL_STEPS
+script="$(basename "$1")"; shift
+echo "${script} $*" >> "${STEP_LOG}"
+for s in ${FAIL_STEPS:-}; do [[ "${script}" == "${s}_"* ]] && exit 1; done
+exit 0
+"""
+
+FAKE_BCFTOOLS = """#!/usr/bin/env bash
+echo "bcftools $*" >> "${TOOL_LOG}"
+if [[ "$1" == index ]]; then
+  case "$2" in -s) printf '1\\t1000\\t5\\n' ;; -n) echo 5 ;; esac
+  exit 0
+fi
+[[ "$1" == norm ]] && cat > /dev/null
+out=""; prev=""
+for a in "$@"; do [[ "${prev}" == -o ]] && out="${a}"; prev="${a}"; done
+if [[ -n "${out}" ]]; then echo stub > "${out}"; else echo stub; fi
+"""
+
+FAKE_BGZIP = """#!/usr/bin/env bash
+echo "bgzip $*" >> "${TOOL_LOG}"
+cat "${@: -1}"
+"""
+
+FAKE_TABIX = """#!/usr/bin/env bash
+echo "tabix $*" >> "${TOOL_LOG}"
+touch "${@: -1}.tbi"
+"""
+
+# Stand-ins for the scripts run_annual_checkup.sh calls; the run_sample.sh stub drains stdin on purpose, so a loop
+# that fed it samples.tsv would end after the first sample
+STUB_RUN_SAMPLE = """#!/usr/bin/env bash
+cat > /dev/null
+echo "run_sample.sh $*" >> "${STEP_LOG}"
+"""
+
+STUB_SETUP_REFERENCES = """#!/usr/bin/env bash
+echo "setup_references.sh $*" >> "${STEP_LOG}"
+"""
+
+SYNTH_VCF = "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n1\t100\t.\tA\tG\t50\tPASS\t.\n"
+HEADER = "label\tsample_id\tsex\traw_dir\tsnp_indel_vcf\tcnv_vcf\tsv_vcf"
+
+
+def _exe(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _sample_row(label: str, sex: str, raw_dir: Path) -> str:
+    return f"{label}\tSYN_{label.upper()}\t{sex}\t{raw_dir}\t{label}.snp.vcf\t{label}.cnv.vcf\t{label}.sv.vcf"
+
+
+@pytest.fixture
+def tree(tmp_path):
+    """A repo copy under a folder name with a space, raw VCFs under another, stub tools on PATH."""
+    root = tmp_path / "repo copy"
+    (root / "scripts").mkdir(parents=True)
+    (root / "config").mkdir()
+    for name in ("run_sample.sh", "run_annual_checkup.sh"):
+        shutil.copy(SCRIPTS / name, root / "scripts" / name)
+    _exe(root / ".venv-wsl" / "bin" / "python", FAKE_PYTHON)
+    bin_dir = tmp_path / "stub bin"
+    _exe(bin_dir / "bcftools", FAKE_BCFTOOLS)
+    _exe(bin_dir / "bgzip", FAKE_BGZIP)
+    _exe(bin_dir / "tabix", FAKE_TABIX)
+    raw = tmp_path / "Raw Data"
+    raw.mkdir()
+    for label in ("synth_a", "synth_b"):
+        for kind in ("snp", "cnv", "sv"):
+            (raw / f"{label}.{kind}.vcf").write_text(SYNTH_VCF, encoding="utf-8", newline="\n")
+    tsv = HEADER + "\n" + _sample_row("synth_a", "M", raw) + "\n" + _sample_row("synth_b", "F", raw) + "\n"
+    (root / "config" / "samples.tsv").write_text(tsv, encoding="utf-8", newline="\n")
+    env = {**os.environ,
+           "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+           "STEP_LOG": str(tmp_path / "steps.log"),
+           "TOOL_LOG": str(tmp_path / "tools.log"),
+           "THREADS": "2"}
+    env.pop("FAIL_STEPS", None)
+    return {"root": root, "raw": raw, "env": env, "steps": tmp_path / "steps.log"}
+
+
+def _run(tree, script: str, *args: str, fail: str = "") -> subprocess.CompletedProcess:
+    env = dict(tree["env"])
+    if fail:
+        env["FAIL_STEPS"] = fail
+    return subprocess.run(["bash", str(tree["root"] / "scripts" / script), *args], cwd=tree["root"], env=env,
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+
+
+def _steps(tree) -> list[str]:
+    if not tree["steps"].exists():
+        return []
+    return [line.split()[0][:2] if line[:2].isdigit() else line.strip()
+            for line in tree["steps"].read_text(encoding="utf-8").splitlines()]
+
+
+def _with_bam_and_prs(tree, label: str = "synth_a") -> None:
+    aln = tree["root"] / "data" / "alignments" / label
+    aln.mkdir(parents=True)
+    (aln / "synthetic.bam").write_bytes(b"")
+    prs = tree["root"] / "data" / "reference" / "prs"
+    prs.mkdir(parents=True)
+    (prs / "ref_distributions.json").write_text("{}", encoding="utf-8")
+
+
+# ---------------------------------------------------------------- run_sample.sh
+
+def test_run_sample_runs_every_step_in_documented_order(tree):
+    _with_bam_and_prs(tree)
+    proc = _run(tree, "run_sample.sh", "synth_a")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert _steps(tree) == ["03", "04", "05", "07", "09", "10", "11", "12"]
+    assert "Pipeline complete for synth_a" in proc.stdout
+    processed = tree["root"] / "data" / "processed" / "synth_a"
+    for tag in ("snp_indel.genome", "cnv", "sv"):  # read from a raw dir whose path holds a space
+        assert (processed / f"{tag}.vcf.gz").exists() and (processed / f"{tag}.vcf.gz.tbi").exists()
+    assert (processed / "snp_indel.variants.norm.vcf.gz.tbi").exists()
+
+
+def test_run_sample_skips_steps_9_and_10_without_prs_reference_or_alignment(tree):
+    proc = _run(tree, "run_sample.sh", "synth_a")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert _steps(tree) == ["03", "04", "05", "07", "11", "12"]
+
+
+def test_run_sample_identity_failure_skips_step_10_runs_vcf_steps_and_exits_1(tree):
+    _with_bam_and_prs(tree)
+    proc = _run(tree, "run_sample.sh", "synth_a", fail="03")
+    assert proc.returncode == 1
+    assert _steps(tree) == ["03", "04", "05", "07", "09", "11", "12"]
+    assert "SKIPPING Step 10" in proc.stderr and "FAILED sample identity QC" in proc.stderr
+
+
+def test_run_sample_steps_11_and_12_failures_are_not_fatal(tree):
+    proc = _run(tree, "run_sample.sh", "synth_a", fail="11 12")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert _steps(tree) == ["03", "04", "05", "07", "11", "12"]
+    assert "Step 11 failed" in proc.stdout and "Step 12 failed" in proc.stdout
+
+
+def test_run_sample_stops_when_a_core_step_fails(tree):
+    proc = _run(tree, "run_sample.sh", "synth_a", fail="05")
+    assert proc.returncode != 0
+    assert _steps(tree) == ["03", "04", "05"]
+
+
+def test_run_sample_unknown_label_says_so(tree):
+    proc = _run(tree, "run_sample.sh", "no_such_sample")
+    assert proc.returncode == 1
+    assert "Sample 'no_such_sample' not found" in proc.stderr
+    assert _steps(tree) == []
+
+
+def test_run_sample_reads_a_samples_tsv_with_windows_line_endings(tree):
+    tsv = tree["root"] / "config" / "samples.tsv"
+    tsv.write_bytes(tsv.read_bytes().replace(b"\n", b"\r\n"))
+    proc = _run(tree, "run_sample.sh", "synth_a")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert (tree["root"] / "data" / "processed" / "synth_a" / "sv.vcf.gz").exists()
+
+
+# ---------------------------------------------------------------- run_annual_checkup.sh
+
+@pytest.fixture
+def annual(tree):
+    _exe(tree["root"] / "scripts" / "run_sample.sh", STUB_RUN_SAMPLE)
+    _exe(tree["root"] / "scripts" / "setup_references.sh", STUB_SETUP_REFERENCES)
+    return tree
+
+
+def _log(tree) -> list[str]:
+    return tree["steps"].read_text(encoding="utf-8").splitlines()
+
+
+def test_annual_checkup_runs_every_sample_then_couple_snapshot_and_pdfs(annual):
+    proc = _run(annual, "run_annual_checkup.sh")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert _log(annual) == [
+        "setup_references.sh ",
+        "run_sample.sh synth_a",
+        "run_sample.sh synth_b",
+        "08_couple_carrier_screen.py --male synth_a --female synth_b",
+        "13_annual_snapshot.py --sample synth_a",
+        "13_annual_snapshot.py --sample synth_b",
+        "12_render_pdfs.py ",
+    ]
+
+
+def test_annual_checkup_keeps_the_last_sample_without_a_final_newline_or_with_crlf(annual):
+    raw = annual["raw"]
+    text = HEADER + "\r\n" + _sample_row("synth_a", "M", raw) + "\r\n" + _sample_row("synth_b", "F", raw)
+    (annual["root"] / "config" / "samples.tsv").write_bytes(text.encode("utf-8"))
+    proc = _run(annual, "run_annual_checkup.sh")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    log = _log(annual)
+    assert "run_sample.sh synth_b" in log
+    assert "08_couple_carrier_screen.py --male synth_a --female synth_b" in log
+
+
+def test_annual_checkup_refresh_flag_and_unknown_option(annual):
+    proc = _run(annual, "run_annual_checkup.sh", "--refresh-refs")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert _log(annual)[0] == "setup_references.sh --refresh"
+    bad = _run(annual, "run_annual_checkup.sh", "--bogus")
+    assert bad.returncode == 1 and "Unknown option" in bad.stderr
+
+
+def test_annual_checkup_steps_12_and_13_failures_are_not_fatal(annual):
+    proc = _run(annual, "run_annual_checkup.sh", fail="12 13")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert sum(line.startswith("13_annual_snapshot.py") for line in _log(annual)) == 2
+    assert _log(annual)[-1] == "12_render_pdfs.py "
+    assert "Annual checkup complete" in proc.stdout
+
+
+# ---------------------------------------------------------------- bam_to_cram.sh
+
+FAKE_SAMTOOLS = """#!/usr/bin/env bash
+# Every check agrees between "BAM" and "CRAM"; $FAKE_FAIL=convert makes the conversion itself fail
+case "$1" in
+  help) echo "  checksum   produce checksums of SAM / BAM / CRAM content" ;;
+  --version) printf 'samtools 1.22\\nUsing htslib 1.22\\n' ;;
+  quickcheck) exit 0 ;;
+  index) touch "${@: -1}.crai" ;;
+  flagstat) echo "10 + 0 in total" ;;
+  idxstats) printf '1\\t1000\\t7\\t0\\n*\\t0\\t0\\t0\\n' ;;
+  checksum) printf '# synthetic\\nall\\t1a2b3c\\n' ;;
+  view)
+    for a in "$@"; do
+      case "${a}" in
+        -H) printf '@SQ\\tSN:1\\tLN:1000\\n'; exit 0 ;;
+        -c) echo 7; exit 0 ;;
+        -C) [[ "${FAKE_FAIL:-}" == convert ]] && { echo "synthetic write error" >&2; exit 1; } ;;
+      esac
+    done
+    out=""; prev=""
+    for a in "$@"; do [[ "${prev}" == -o ]] && out="${a}"; prev="${a}"; done
+    echo "synthetic cram" > "${out}" ;;
+esac
+"""
+
+
+@pytest.fixture
+def cram_tree(tmp_path):
+    bam_dir = tmp_path / "BAM folder"
+    bam_dir.mkdir()
+    bam = bam_dir / "synthetic.bam"
+    bam.write_bytes(b"synthetic bam")
+    (bam_dir / "synthetic.bam.bai").write_bytes(b"synthetic bai")
+    _exe(tmp_path / "bin" / "samtools", FAKE_SAMTOOLS)
+    env = {**os.environ, "SAMTOOLS": str(tmp_path / "bin" / "samtools")}
+    env.pop("FAKE_FAIL", None)
+    return {"bam": bam, "out": tmp_path / "out dir", "env": env}
+
+
+def _convert(cram_tree, *extra: str, fail: str = "") -> subprocess.CompletedProcess:
+    env = dict(cram_tree["env"])
+    if fail:
+        env["FAKE_FAIL"] = fail
+    return subprocess.run(["bash", str(SCRIPTS / "bam_to_cram.sh"), "--out-dir", str(cram_tree["out"]), *extra,
+                           str(cram_tree["bam"])], env=env, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=60)
+
+
+def test_bam_to_cram_with_stub_samtools_writes_cram_and_report(cram_tree):
+    proc = _convert(cram_tree)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    out = cram_tree["out"]
+    for name in ("synthetic.cram", "synthetic.cram.crai", "synthetic.cram.md5", "synthetic.cram.verify.txt"):
+        assert (out / name).exists(), name
+    assert "samtools:    samtools 1.22" in (out / "synthetic.cram.verify.txt").read_text(encoding="utf-8")
+    assert cram_tree["bam"].read_bytes() == b"synthetic bam"
+
+
+def test_bam_to_cram_failed_conversion_exits_nonzero_and_never_reports_verified(cram_tree):
+    proc = _convert(cram_tree, fail="convert")
+    assert proc.returncode == 1
+    assert "VERIFIED" not in proc.stdout
+    out = cram_tree["out"]
+    assert not (out / "synthetic.cram").exists() and not (out / "synthetic.cram.verify.txt").exists()
+    assert cram_tree["bam"].read_bytes() == b"synthetic bam"
+
+
+def test_bam_to_cram_option_without_value_is_a_usage_error(cram_tree):
+    proc = subprocess.run(["bash", str(SCRIPTS / "bam_to_cram.sh"), str(cram_tree["bam"]), "--out-dir"],
+                          env=cram_tree["env"], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 2 and "--out-dir needs a value" in proc.stderr

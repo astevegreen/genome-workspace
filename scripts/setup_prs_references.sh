@@ -45,7 +45,9 @@ if [[ ! -f "${PGEN}" ]]; then
     curl -fL --retry 5 -C - -o "${PGEN_ZST}" "https://www.dropbox.com/s/e5n8yr4n7y91fyp/all_hg38.pgen.zst?dl=1"
   fi
   echo "[2/4] Decompressing all_hg38.pgen.zst via plink2..."
-  "${PLINK2}" --zst-decompress "${PGEN_ZST}" > "${PGEN}"
+  # Via a .part file: an interrupted decompression must not leave a truncated pgen that the check above accepts
+  "${PLINK2}" --zst-decompress "${PGEN_ZST}" > "${PGEN}.part"
+  mv -f "${PGEN}.part" "${PGEN}"
   rm -f "${PGEN_ZST}"
 else
   echo "[2/4] 1000G GRCh38 pgen ready: ${PGEN}"

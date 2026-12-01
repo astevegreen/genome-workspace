@@ -95,7 +95,8 @@ if [[ ! -f "${CDS_BED_GZ}" || ! -f "${CDS_BED_GZ}.tbi" ]]; then
         if (chr == "M") chr = "MT"
         if (chr ~ /^([1-9]|1[0-9]|2[0-2]|X|Y|MT)$/) {
           gene = ""
-          if (match($9, /gene_name "([^"]+)"/, m)) gene = m[1]
+          # Two-argument match() so mawk (the default awk on Ubuntu without gawk) runs this too
+          if (match($9, /gene_name "[^"]+"/)) gene = substr($9, RSTART + 11, RLENGTH - 12)
           if (gene != "") {
             start = $4 - 1
             if (start < 0) start = 0
@@ -173,7 +174,8 @@ fi
 if [[ -n "${CUSTOM_CLINICAL_VCF:-}" && -f "${CUSTOM_CLINICAL_VCF}" ]]; then
   CUSTOM_NORM="${REFERENCE_DIR}/custom_clinical.norm.vcf.gz"
   echo "[Custom] Normalizing ${CUSTOM_CLINICAL_VCF} -> ${CUSTOM_NORM}"
-  HAS_CHR="$(bcftools index -s "${CUSTOM_CLINICAL_VCF}" | awk '$1 ~ /^chr/ {print "yes"; exit}')"
+  # awk reads to the end: exiting early could kill bcftools with SIGPIPE and, under pipefail, the whole script
+  HAS_CHR="$(bcftools index -s "${CUSTOM_CLINICAL_VCF}" | awk '$1 ~ /^chr/ {found = 1} END {if (found) print "yes"}')"
   if [[ "${HAS_CHR}" == "yes" ]]; then
     bcftools annotate --threads "${THREADS}" --rename-chrs "${CHR_MAP}" -Ou "${CUSTOM_CLINICAL_VCF}" \
       | bcftools view --threads "${THREADS}" -Ou \
