@@ -68,16 +68,16 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
     from a BAM/CRAM. It would be a new Step 10 section, installed by `setup_bam_tools.sh`. Recommendation: do
     Paraphase first (one tool covers four genes), and keep every result labelled "screening only, confirm
     clinically", as the existing callers are.
-11. [ ] **Edge cases the new synthetic tests found (owner: they change what reports say).** Each is pinned by a
-    strict `xfail` test, so a fix flips that test to a pass.
+11. [ ] **Edge cases the new synthetic tests found (owner: they change what reports say).** Three are pinned by a
+    strict `xfail` test, marked (xfail); a fix flips that test to a pass.
     - Step 4 `evaluate_personal_call` always takes allele balance from the first ALT's depth, so a `0/2` call at an
       unsplit multi-allelic site gets the wrong balance and tier. It is latent, because inputs are normalized and
-      split. Recommendation: use the called ALT's depth.
+      split. (xfail) Recommendation: use the called ALT's depth.
     - Step 7 marker genotyping: when the variant VCF has no records on a marker's contig (for example no MT calls
       at all), the error path also skips the gVCF lookup, so a covered reference site shows `NOT_COVERED` instead
-      of `REF_CONFIRMED`. Recommendation: fix it, so the gVCF lookup still runs.
+      of `REF_CONFIRMED`. (xfail) Recommendation: fix it, so the gVCF lookup still runs.
     - Step 9 `_stream_pgs_to_chrom_buckets`: a scoring row whose `other_allele` is an indel and whose
-      `hm_inferOtherAllele` is empty is kept as if it were an SNP, so it can match any SNP at that position.
+      `hm_inferOtherAllele` is empty is kept as if it were an SNP, so it can match any SNP at that position. (xfail)
       Recommendation: skip such rows.
     - Step 9 reference build: a second row at the same position within one score is dropped even if its alleles
       differ. Recommendation: key the rows by position and alleles.
