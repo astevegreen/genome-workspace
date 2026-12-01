@@ -16,7 +16,7 @@ Reports are written to `results/reports/<sample>/` and `results/reports/couple/`
 
 ## Privacy & Read-Only Policy
 - Raw source directories configured in `config/samples.tsv` are treated as **strictly read-only**.
-- `.gitignore` excludes `data/`, `results/`, `config/samples.tsv`, `config/paths.env`, and all genomic/report file formats (`*.vcf*`, `*.bam*`, `*.cram*`, `*.fastq*`, `*.tsv`, `*.csv`, `*.pdf`, `*.html`).
+- `.gitignore` excludes `data/`, `results/`, `config/samples.tsv`, `config/paths.env`, all genomic/report file formats (`*.vcf*`, `*.bam*`, `*.cram*`, `*.fastq*`, PLINK files, `*.tsv`, `*.csv`, `*.pdf`, `*.html`), and the pipeline's report and result files by name wherever they land.
 - Never commit personal variant data or clinical reports.
 
 ## Directory Structure
@@ -24,12 +24,15 @@ Reports are written to `results/reports/<sample>/` and `results/reports/couple/`
 - `data/processed/<sample>/` — `bgzip`-compressed, `tabix`-indexed, and normalized personal VCFs.
 - `data/alignments/<sample>/` — BAM or CRAM + index (symlinks to the external drive). `scripts/bam_to_cram.sh` converts a BAM to a verified CRAM; see [docs/storage_backup.md](docs/storage_backup.md) for the conversion and backup checklist.
 - `data/reference/` — ClinVar GRCh38, GenCC MOI, GRCh38 FASTA, GENCODE v46 CDS BED, and local API cache (`api_cache.json`).
-- `scripts/` — Reproducible pipeline entry points (`run_annual_checkup.sh`, `setup_references.sh`, `run_sample.sh`, `04`–`08`) and shared Python library (`scripts/lib/`).
+- `scripts/` — Reproducible pipeline entry points (`run_annual_checkup.sh`, `run_sample.sh`), the numbered steps `03`–`13` (step list in [docs/pipeline.md](docs/pipeline.md) section 1), setup scripts (`setup_references.sh`, `setup_prs_references.sh`, and the tool installs `setup_bam_tools.sh` and `setup_pharmcat.sh`), and the shared Python library (`scripts/lib/`).
+- `data/snapshots/<sample>/` — One JSON snapshot per annual run, which Step 13 diffs against the previous one.
 - `tests/` — Automated unit tests (`pytest`).
 - `results/qc/<sample>/` — Header snapshots and contig summaries.
 - `results/reports/` — Per-sample and couple screening reports.
-- `docs/` — Pipeline runbook ([docs/pipeline.md](docs/pipeline.md)) and short-read WGS blind-spot guide ([docs/wgs_blind_spots.md](docs/wgs_blind_spots.md)).
+- `docs/` — Pipeline runbook ([docs/pipeline.md](docs/pipeline.md)), short-read WGS blind-spot guide ([docs/wgs_blind_spots.md](docs/wgs_blind_spots.md)), storage and backup checklist ([docs/storage_backup.md](docs/storage_backup.md)), and open build items ([docs/follow-ups.md](docs/follow-ups.md)).
+- `tools/` — Node helpers for Claude Code handoff notes and hooks (tests: `node --test tools/`).
 
 ## Environment (WSL2 Ubuntu)
 - Native bioinformatics tools: `bcftools`, `tabix` (`bgzip`/`tabix`), `samtools`, `bedtools`.
+- Optional tools: PLINK 2.0 for Step 9 (`setup_prs_references.sh`), the Step 10 BAM callers (`setup_bam_tools.sh`: ExpansionHunter, SMNCopyNumberCaller, Cyrius, T1K), PharmCAT for Step 11 (`setup_pharmcat.sh`), and headless Chrome, Edge or Chromium for the Step 12 PDFs.
 - Python environment: managed with `uv` (`.venv-wsl/`, Python 3.12 with `pysam`, `pandas`, `requests`, `markdown`, `pytest`).

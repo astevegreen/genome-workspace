@@ -74,3 +74,37 @@ Thumbs.db
 # PharmCAT log (Step 11 now writes it under data/processed/<label>/pharmcat/; this catches older runs)
 pharmcat.log
 pharmcat.*.log
+
+# PLINK 2 / PGS working files (Step 9 and setup_prs_references.sh write them under data/; this catches stray copies)
+*.pgen
+*.pvar
+*.pvar.zst
+*.psam
+*.bim
+*.fam
+*.sscore
+*.zst
+
+# Checksums written beside a CRAM by bam_to_cram.sh (they name the sample files)
+*.md5
+
+# Pipeline report and result files by name, wherever a run writes them (e.g. a Step 13 --out-dir inside the repo).
+# docs/*.md stays tracked: none of these names is a doc.
+carrier_screening_report.md
+couple_carrier_screening_report.md
+deep_dive_report.md
+pgx_medication_card.md
+pharmcat_crosscheck.md
+polygenic_risk_report.md
+plain_language_summary.md
+sample_identity_qc.md
+bam_blind_spots_report.md
+changes_since_last_run.md
+carrier_screen_raw.json
+carrier_screen_enriched.json
+couple_carrier_screen.json
+polygenic_risk_scores.json
+sample_identity_qc.json
+bam_blind_spots.json
+api_cache.json
+*.phenotype.json
