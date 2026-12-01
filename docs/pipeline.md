@@ -63,11 +63,11 @@ bash scripts/setup_pharmcat.sh
 
 ## 3. Quality Control & Automated Artifact Filtering
 - **Call QC Tiers (`04_carrier_screen.py`):**
-  - **`HIGH`**: `FILTER == PASS`, `DP >= 10` (`>= 6` for hemizygous X/Y), `GQ >= 20`, balanced `AB` (`0.25–0.75` for `HET`, `>= 0.85` for `HOM_ALT`/`HEMI_ALT`).
-  - **`MODERATE`**: `FILTER == PASS`, slightly outside strict depth/GQ/AB thresholds.
-  - **`LOW_CONFIDENCE`**: Failed caller `FILTER`, `DP < 6`, or severely skewed `AB < 0.20`.
-- **Automated BA1/BS1 Artifact Flagging (`scripts/lib/genomics.py`):**
-  - Variants with gnomAD AF ≥ 5% (BA1), Autosomal Dominant hits with AF ≥ 1% (BS1), benign blood-group traits, or 0★ legacy somatic entries are automatically demoted to a dedicated **Filtered Likely Artifacts & Common Polymorphisms** audit section rather than cluttering actionable tables.
+  - **`HIGH`**: `FILTER == PASS`, `DP >= 10` (`>= 6` for a hemizygous call, i.e. a haploid `GT`), `GQ >= 20`, balanced `AB` (`0.25–0.75` for `HET`, `>= 0.85` for `HOM_ALT`/`HEMI_ALT`).
+  - **`MODERATE`**: `FILTER == PASS` but any `HIGH` condition fails (including a missing `DP` or `GQ`) without a `LOW_CONFIDENCE` trigger.
+  - **`LOW_CONFIDENCE`**: Failed caller `FILTER`, `DP < 6`, or severely skewed `AB < 0.20` (any zygosity). `GQ` never makes a call `LOW_CONFIDENCE`.
+- **Automated BA1/BS1 Artifact Flagging (`scripts/lib/genomics.py`, applied in Step 5):**
+  - Variants with gnomAD AF ≥ 5% (BA1), Autosomal Dominant hits with AF ≥ 1% (BS1), 0★ ClinVar entries with AF ≥ 0.5%, benign blood-group traits, or 0★ legacy somatic entries (a tumour condition and no curated MOI) are automatically demoted to a dedicated **Filtered Likely Artifacts & Common Polymorphisms** audit section rather than cluttering actionable tables.
 - **Local API Cache (`data/reference/api_cache.json`):**
   - gnomAD v4 and Ensembl VEP responses are cached locally on disk so re-runs are fast and never confuse API timeouts with `"absent"`. Delete `data/reference/api_cache.json` if you ever want to force a fresh remote lookup.
 
@@ -78,9 +78,9 @@ first `*.bam`, else the first `*.cram`:
 - `data/alignments/partner_b/<sample>.cram` + `.cram.crai`
 
 Having BAM/CRAM alignments locally will unlock:
-1. **Repeat Expansions (*FMR1* Fragile X, *HTT*, *C9orf72*, *DMPK*, *FXN*):** `ExpansionHunter`
+1. **Repeat Expansions (*FMR1* Fragile X, *HTT*, *C9orf72*, *DMPK*, *FXN*, the *ATXN* loci and others; Step 10 classifies 31 loci):** `ExpansionHunter`
 2. **Spinal Muscular Atrophy (*SMN1*/*SMN2* exon 7 & 2+0 carriers):** `SMNCopyNumberCaller`
-3. **Full *CYP2D6* Star-Allele & CNV/Hybrid Calling:** `Cyrius` or `Aldy`
+3. **Full *CYP2D6* Star-Allele & CNV/Hybrid Calling:** `Cyrius` (the pipeline does not run Aldy)
 4. **HLA Typing (*HLA-A*/*-B* CPIC hypersensitivity alleles `B*57:01`, `B*58:01`, `B*15:02`, `A*31:01`):** `T1K` (`--preset hla-wgs`), installed with its IPD-IMGT/HLA index by `bash scripts/setup_bam_tools.sh`. The same typing also gives celiac HLA-DQ2/DQ8 and HLA-B27 associations (Step 10 report, section 7).
 5. ***UGT1A1\*28* Promoter TA Repeat (rs3064744; irinotecan, atazanavir):** counted in Step 10 (section 8) from read pairs that carry both flanking anchors (TA5 = \*36, TA6 = \*1, TA7 = \*28, TA8 = \*37). The diplotype is called only with >= 10 spanning read pairs and a log10 likelihood ratio >= 2 over the next-best pair (2% stutter model); the medication card combines it with the VCF's \*6, and Step 11 compares it with PharmCAT, whose UGT1A1 call otherwise rests on a gVCF reference block across the repeat.
 6. **Visual Read-Level Verification & Cis/Trans Phasing:** `samtools tview` / IGV for any shared exonic SV calls (Section 2b of the couple report) or potential compound heterozygotes.
@@ -90,8 +90,8 @@ it against the BAM (quickcheck, flagstat, idxstats, `samtools checksum -a`, regi
 Every Step 3 and Step 10 tool gives the same results on that CRAM as on the BAM. Two need workarounds
 (`scripts/lib/alignment.py`):
 - ExpansionHunter needs CRAM 3.0 rather than 3.1.
-- T1K cannot read CRAM, so Step 10 passes it a temporary BAM of the HLA region, the decoy contigs and the unmapped
-  reads.
+- T1K cannot read CRAM, so Step 10 passes it a temporary BAM of the HLA gene regions, every decoy, unplaced and EBV
+  contig, and the unmapped reads.
 
 Why the CRAM is not reference-based, and the backup checklist: [storage_backup.md](storage_backup.md).
 
@@ -106,7 +106,7 @@ bash scripts/setup_pharmcat.sh
 Step 11 then runs at the end of `run_sample.sh` (or `.venv-wsl/bin/python scripts/11_pharmcat_crosscheck.py --sample <label>`). It:
 - builds a PharmCAT input from the sample's variants plus explicit 0/0 calls where the gVCF has a PASS reference block of at least 10x (6x on male non-PAR chrX); every other absent position stays a no-call, never assumed reference;
 - passes Step 10's Cyrius *CYP2D6* and untied T1K *HLA-A*/*HLA-B* calls as outside calls;
-- compares PharmCAT gene by gene with `pgx_medication_card.tsv` and writes `results/reports/<label>/pharmcat_crosscheck.{md,tsv}`, with PharmCAT's own HTML/JSON report in `pharmcat/`.
+- compares PharmCAT gene by gene with `pgx_medication_card.tsv` and writes `results/reports/<label>/pharmcat_crosscheck.{md,tsv}`, with PharmCAT's own HTML/JSON/TSV reports in `pharmcat/`.
 
 PharmCAT also reports genes the card lacks (for example *NAT2*, *IFNL3*, *RYR1*/*CACNA1S*, *CFTR*, *ABCG2*, *CYP3A4*).
 
@@ -127,7 +127,8 @@ hand:
 
 Each `.md` is converted to print-styled HTML (Python-Markdown with tables; landscape US Letter when the report has a
 table of 7 or more columns, portrait otherwise) and printed with headless Chrome, Edge or Chromium. The browser is
-`$CHROME` if set, else the first of `chromium`, `google-chrome`, `microsoft-edge`, or the Windows Chrome / Edge
+`$CHROME` if set, else the first of `chromium`, `chromium-browser`, `google-chrome`, `google-chrome-stable`,
+`microsoft-edge`, or the Windows Chrome / Edge
 install reached through WSL interop. The HTML and the browser profile live in a temporary folder under `data/tmp/`;
 a PDF replaces the old one only once the browser has written a valid file. Each PDF ends with a "Rendered <date>
 from <label>/<file>.md" line, so a stale copy is easy to spot.

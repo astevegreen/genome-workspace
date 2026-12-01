@@ -27,6 +27,7 @@ import math
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -75,6 +76,27 @@ def _find_plink2() -> str:
     if found:
         return found
     raise FileNotFoundError("plink2 not found. Run `bash scripts/setup_prs_references.sh` first.")
+
+
+def _open_indexed_vcf(path: Path) -> pysam.VariantFile:
+    """Open a VCF for region fetches, failing loudly when it has no index.
+
+    Both personal-VCF readers below treat a fetch ValueError as "contig absent". Without an index every fetch
+    raises ValueError, which would silently score the whole genome as reference.
+    """
+    vf = pysam.VariantFile(str(path))
+    if vf.index is None:
+        vf.close()
+        raise FileNotFoundError(f"No tabix/CSI index for {path}; run `tabix -p vcf {path}` first.")
+    return vf
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write text via a temporary sibling and rename, so an interrupted run never leaves a truncated file that a
+    later run would reuse because it exists."""
+    tmp = path.with_name(path.name + ".part")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
 
 
 def _stream_pgs_to_chrom_buckets(
@@ -221,6 +243,11 @@ def build_reference_distributions() -> None:
                 n_snps = _stream_pgs_to_chrom_buckets(sfile, idx, chrom_handles)
                 pgs_totals[pid] = n_snps
                 print(f"  Streamed {pid} ({trait}): {n_snps:,} autosomal ACGT SNPs")
+        except BaseException:
+            for fh in chrom_handles.values():
+                fh.close()
+            shutil.rmtree(tmp_chrom_dir, ignore_errors=True)
+            raise
         finally:
             for fh in chrom_handles.values():
                 fh.close()
@@ -247,10 +274,12 @@ def build_reference_distributions() -> None:
         aim_records = []  # (vid, chrom, pos, ref, alt)
         last_aim_pos: dict[str, int] = defaultdict(lambda: -10_000_000)
 
+        # stderr goes to a temporary file (not a pipe, which could fill and deadlock) so a failure can report it.
+        zst_stderr = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
         proc = subprocess.Popen(
             [plink2, "--zst-decompress", str(pvar_zst)],
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=zst_stderr,
             text=True,
             bufsize=1024 * 1024,
         )
@@ -316,10 +345,19 @@ def build_reference_distributions() -> None:
 
             proc.wait()
             if proc.returncode != 0:
-                raise RuntimeError(f"plink2 --zst-decompress failed with exit code {proc.returncode}")
+                zst_stderr.seek(0)
+                detail = zst_stderr.read().strip()[-2000:]
+                raise RuntimeError(
+                    f"plink2 --zst-decompress failed with exit code {proc.returncode}"
+                    + (f": {detail}" if detail else "")
+                )
         finally:
-            chrom_dict.clear()
-            seen_chrom_vids.clear()
+            # On an exception mid-stream, stop plink2 instead of leaving it blocked on a full pipe.
+            if proc.returncode is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+            zst_stderr.close()
             shutil.rmtree(tmp_chrom_dir, ignore_errors=True)
 
         print(f"[PRS Build] Matched {total_unique_matched:,} unique 1000G GRCh38 SNPs across {len(PGS_PANEL)} PGS scores.")
@@ -333,14 +371,14 @@ def build_reference_distributions() -> None:
                 f.write(vid + "\n")
                 fbed.write(f"{chrom}\t{pos}\t{pos}\t{vid}\n")
 
-        build_meta_path.write_text(
+        _atomic_write_text(
+            build_meta_path,
             json.dumps({
                 "pgs_totals": pgs_totals,
                 "matched_counts": matched_counts,
                 "ref_offsets": ref_offsets,
                 "aim_records": aim_records,
             }),
-            encoding="utf-8",
         )
 
     dist_path = PRS_DIR / "ref_distributions.json"
@@ -419,7 +457,7 @@ def build_reference_distributions() -> None:
                 "populations": pop_stats,
             }
 
-        dist_path.write_text(json.dumps(distributions), encoding="utf-8")
+        _atomic_write_text(dist_path, json.dumps(distributions))
         print(f"[PRS Build] Saved 1000G empirical distributions to {dist_path}")
         del sscore_df, distributions
 
@@ -486,8 +524,7 @@ def build_reference_distributions() -> None:
         vals = list(afs.values())
         if max(vals) - min(vals) >= 0.10:
             aim_rows.append({"id": vid, "chrom": chrom, "pos": pos, "ref": ref, "alt": alt, **afs})
-    aim_tsv = PRS_DIR / "ancestry_afs.tsv"
-    pd.DataFrame(aim_rows).to_csv(aim_tsv, sep="\t", index=False)
+    _atomic_write_text(aim_tsv, pd.DataFrame(aim_rows).to_csv(sep="\t", index=False))
     print(f"[PRS Build] Saved {len(aim_rows)} ancestry-informative markers to {aim_tsv}")
 
 
@@ -507,7 +544,7 @@ def estimate_superpopulation(
     loglik = {sp: 0.0 for sp in SUPERPOPS}
     eps = 0.005
     n_used = 0
-    with pysam.VariantFile(str(personal_vcf)) as vf:
+    with _open_indexed_vcf(personal_vcf) as vf:
         for _, r in df.iterrows():
             chrom, pos, ref, alt = str(r["chrom"]), int(r["pos"]), str(r["ref"]), str(r["alt"])
             dosage = 0
@@ -583,7 +620,7 @@ def score_personal_wgs(
     alt_sums = {pid: 0.0 for pid in pgs_ids}
     nonref_hits = {pid: 0 for pid in pgs_ids}
 
-    with pysam.VariantFile(str(personal_vcf)) as pvf:
+    with _open_indexed_vcf(personal_vcf) as pvf:
         current_chrom = None
         personal_dosages: dict[tuple[int, str, str], int] = {}
 
@@ -698,8 +735,18 @@ def run_sample_prs(sample_label: str, override_pop: str | None = None) -> None:
     reports_dir.mkdir(parents=True, exist_ok=True)
     personal_vcf = processed_dir / "snp_indel.variants.norm.vcf.gz"
 
+    for required in (ancestry_afs_tsv, personal_vcf):
+        if not required.exists():
+            raise FileNotFoundError(f"Missing Step 9 input: {required}")
+
     ref_meta = get_reference_metadata(REFERENCE_DIR)
     distributions = json.loads(dist_path.read_text(encoding="utf-8"))
+
+    # Check an override before the slow ancestry pass, instead of a KeyError after it.
+    if override_pop:
+        known = {sp for s in distributions["scores"].values() for sp in s["populations"]}
+        if override_pop.upper() not in known:
+            raise ValueError(f"Unknown --superpop {override_pop!r}; expected one of {', '.join(sorted(known))}")
 
     print(f"[PRS: {sample_label}] Estimating 1000G reference superpopulation...")
     ancestry = estimate_superpopulation(personal_vcf, ancestry_afs_tsv)
