@@ -61,6 +61,12 @@ query GeneConstraint($geneSymbol: String!, $referenceGenome: ReferenceGenomeId!)
 """
 
 
+def _backoff(attempt: int, attempts: int) -> None:
+    """Sleep before the next retry; never after the final attempt, when nothing follows."""
+    if attempt < attempts - 1:
+        time.sleep(1.5 * (2 ** attempt))
+
+
 class CachedAnnotationClient:
     """Disk-backed JSON cache for gnomAD v4 & Ensembl API lookups with TTL & retries."""
 
@@ -103,8 +109,12 @@ class CachedAnnotationClient:
                     except Exception:
                         pass
                 if not expired:
-                    if meta:
+                    if created_str:
                         self._cache["_meta"] = meta
+                    else:
+                        # Without created_at the cache would never expire: keep the fresh _meta
+                        # (clock starts now) and mark dirty so save() records it
+                        self._dirty = True
                     for k in ("gnomad_variants", "gnomad_genes", "ensembl_vep"):
                         if isinstance(loaded.get(k), dict):
                             self._cache[k] = loaded[k]
@@ -163,11 +173,11 @@ class CachedAnnotationClient:
                 if resp.status_code == 200:
                     break
                 if resp.status_code in (429, 500, 502, 503, 504):
-                    time.sleep(1.5 * (2 ** attempt))
+                    _backoff(attempt, 4)
                     continue
                 return out
             except Exception:
-                time.sleep(1.5 * (2 ** attempt))
+                _backoff(attempt, 4)
         if resp is None or resp.status_code != 200:
             return out
         try:
@@ -192,9 +202,10 @@ class CachedAnnotationClient:
             ge = data.get("genome")
             ac_tot = (ex["ac"] if ex else 0) + (ge["ac"] if ge else 0)
             an_tot = (ex["an"] if ex else 0) + (ge["an"] if ge else 0)
-            hom_tot = (ex.get("homozygote_count", 0) if ex else 0) + (
-                ge.get("homozygote_count", 0) if ge else 0
-            )
+            # A null homozygote_count used to raise TypeError and turn a good AF into api_error;
+            # report the count as unknown (None) instead
+            homs = [b.get("homozygote_count", 0) for b in (ex, ge) if b]
+            hom_tot = None if any(h is None for h in homs) else sum(homs)
             if an_tot > 0:
                 out["gnomad_af"] = round(ac_tot / an_tot, 6)
                 out["gnomad_hom"] = hom_tot
@@ -211,11 +222,11 @@ class CachedAnnotationClient:
                 if not block:
                     continue
                 for p in block.get("populations") or []:
-                    pid = p["id"]
-                    if pid in ("XX", "XY") or "_" in pid:
+                    pid = p.get("id") or ""
+                    if not pid or pid in ("XX", "XY") or "_" in pid:
                         continue
-                    pop_ac[pid] = pop_ac.get(pid, 0) + (p["ac"] or 0)
-                    pop_an[pid] = pop_an.get(pid, 0) + (p["an"] or 0)
+                    pop_ac[pid] = pop_ac.get(pid, 0) + (p.get("ac") or 0)
+                    pop_an[pid] = pop_an.get(pid, 0) + (p.get("an") or 0)
             best_af = -1.0
             best_pop = ""
             for pid, an in pop_an.items():
@@ -256,8 +267,9 @@ class CachedAnnotationClient:
                 )
                 time.sleep(self.sleep_sec)
                 if resp.status_code == 200:
-                    got_response = True
                     g = (resp.json().get("data") or {}).get("gene")
+                    # Only a parsed answer counts: a garbled 200 must not get an empty entry cached
+                    got_response = True
                     if g:
                         out["gene_name"] = g.get("name") or ""
                         out["ensembl_id"] = g.get("gene_id") or ""
@@ -268,11 +280,11 @@ class CachedAnnotationClient:
                             out["LOEUF"] = round(float(c["oe_lof_upper"]), 3)
                     break
                 if resp.status_code in (429, 500, 502, 503, 504):
-                    time.sleep(1.5 * (2 ** attempt))
+                    _backoff(attempt, 3)
                     continue
                 break
             except Exception:
-                time.sleep(1.5 * (2 ** attempt))
+                _backoff(attempt, 3)
 
         if not out["gene_name"]:
             for attempt in range(3):
@@ -284,17 +296,17 @@ class CachedAnnotationClient:
                     )
                     time.sleep(self.sleep_sec)
                     if r.status_code == 200:
-                        got_response = True
                         j = r.json()
+                        got_response = True
                         out["gene_name"] = (j.get("description") or "").split(" [Source:")[0]
                         out["ensembl_id"] = j.get("id") or out["ensembl_id"]
                         break
                     if r.status_code in (429, 500, 502, 503, 504):
-                        time.sleep(1.5 * (2 ** attempt))
+                        _backoff(attempt, 3)
                         continue
                     break
                 except Exception:
-                    time.sleep(1.5 * (2 ** attempt))
+                    _backoff(attempt, 3)
 
         if got_response:
             self._cache["gnomad_genes"][gene_symbol] = dict(out)
@@ -340,11 +352,11 @@ class CachedAnnotationClient:
                     if resp.status_code == 200:
                         break
                     if resp.status_code in (429, 500, 502, 503, 504):
-                        time.sleep(1.5 * (2 ** attempt))
+                        _backoff(attempt, 4)
                         continue
                     break
                 except Exception:
-                    time.sleep(1.5 * (2 ** attempt))
+                    _backoff(attempt, 4)
 
             if resp is None or resp.status_code != 200:
                 for vid, _, _ in batch:

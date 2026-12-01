@@ -188,7 +188,9 @@ def load_gencc_moi(gencc_path: Path) -> dict[str, dict[str, Any]]:
     """Aggregate GenCC curated Mode of Inheritance per gene symbol."""
     if not gencc_path.exists():
         return {}
-    df = pd.read_csv(gencc_path, sep="\t", dtype=str, low_memory=False)
+    # Blank cells read as NaN, and str(NaN) is "nan": without fillna a row lacking a gene symbol
+    # became a gene called "nan"
+    df = pd.read_csv(gencc_path, sep="\t", dtype=str, low_memory=False).fillna("")
     valid_strengths = {"Definitive", "Strong", "Moderate", "Supportive", "Limited"}
     gene_info: dict[str, dict[str, set[str]]] = defaultdict(
         lambda: {"mois": set(), "diseases": set(), "classifications": set()}
@@ -201,7 +203,7 @@ def load_gencc_moi(gencc_path: Path) -> dict[str, dict[str, Any]]:
         if not gene or cls not in valid_strengths:
             continue
         gene_info[gene]["classifications"].add(cls)
-        if dis and dis != "nan":
+        if dis:
             gene_info[gene]["diseases"].add(dis)
         moi_low = moi.lower()
         if "autosomal recessive" in moi_low:
@@ -276,6 +278,8 @@ def load_gencode_cds(
 
     with gzip.open(cds_bed_gz, "rt", encoding="utf-8") as f:
         for line in f:
+            if line.startswith(("#", "track", "browser")):
+                continue
             parts = line.rstrip("\n").split("\t")
             if len(parts) < 4:
                 continue
@@ -283,7 +287,10 @@ def load_gencode_cds(
             by_chrom[chrom].append((start_s, end_s, gene))
             if gene not in by_gene_raw:
                 by_gene_raw[gene] = (chrom, [])
-            by_gene_raw[gene][1].append((start_s, end_s))
+            # A gene on two chromosomes (X/Y pseudoautosomal copies) keeps its first chromosome;
+            # the other copy's coordinates must not be merged into it
+            if by_gene_raw[gene][0] == chrom:
+                by_gene_raw[gene][1].append((start_s, end_s))
 
     by_gene_merged = {
         g: (chrom, merge_intervals(ivs)) for g, (chrom, ivs) in by_gene_raw.items()
@@ -302,11 +309,15 @@ def record_effective_min_dp(rec: pysam.VariantRecord, sample: Any) -> int:
     Prefers MinDP (INFO) / MIN_DP (FORMAT) when present on reference blocks,
     falling back to sample DP or INFO DP.
     """
-    min_dp = rec.info.get("MinDP")
-    if min_dp is None:
+    # pysam raises ValueError ("Invalid header") for a key the header does not define, so a gVCF
+    # without e.g. an INFO MinDP line used to crash here; check the header first
+    info_keys = rec.header.info
+    fmt_keys = rec.header.formats
+    min_dp = rec.info.get("MinDP") if "MinDP" in info_keys else None
+    if min_dp is None and "MIN_DP" in fmt_keys:
         min_dp = sample.get("MIN_DP")
-    dp = sample.get("DP")
-    if dp is None:
+    dp = sample.get("DP") if "DP" in fmt_keys else None
+    if dp is None and "DP" in info_keys:
         dp = rec.info.get("DP")
     if min_dp is not None and dp is not None:
         return int(min(min_dp, dp))
