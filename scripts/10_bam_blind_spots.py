@@ -145,6 +145,12 @@ def detect_bam_has_chr(bam_path: Path) -> bool:
     return "chr1" in refs
 
 
+def bam_contig(raw_chrom: str, has_chr: bool) -> str:
+    """Name a VCF/TSV chromosome the way the alignment does ('chr1' or '1'), whichever form it arrives in."""
+    bare = raw_chrom.removeprefix("chr")
+    return f"chr{bare}" if has_chr else bare
+
+
 def find_tool(name: str) -> str | None:
     found = shutil.which(name)
     if found:
@@ -208,6 +214,8 @@ def run_expansion_hunter(
             }
     else:
         print(f"[{sample_label}] Reusing existing ExpansionHunter output: {out_json}")
+    if not out_json.exists():
+        return {"status": "ERROR", "error": f"ExpansionHunter exited 0 but wrote no {out_json.name}"}
 
     with open(out_json, encoding="utf-8") as f:
         raw = json.load(f)
@@ -640,7 +648,10 @@ def verify_exonic_svs_in_bam(
     """Inspect BAM depth ratio, MAPQ, clipped reads, and discordant pairs for exonic SVs."""
     if not sv_tsv.exists():
         return []
-    df = pd.read_csv(sv_tsv, sep="\t")
+    try:
+        df = pd.read_csv(sv_tsv, sep="\t")
+    except pd.errors.EmptyDataError:
+        return []  # Step 7 writes a bare newline when no call overlapped a coding exon
     if df.empty:
         return []
 
@@ -649,7 +660,7 @@ def verify_exonic_svs_in_bam(
         ref_lens = dict(zip(af.references, af.lengths))
         for _, rec in df.iterrows():
             raw_chrom = str(rec["chrom"])
-            chrom = f"chr{raw_chrom}" if (has_chr and not raw_chrom.startswith("chr")) else raw_chrom.removeprefix("chr")
+            chrom = bam_contig(raw_chrom, has_chr)
             if chrom not in ref_lens:
                 continue
             clen = ref_lens[chrom]
@@ -836,8 +847,7 @@ def check_candidate_phasing(
 
     with open_alignment(bam_path, reference) as af:
         for pair in pairs_to_check:
-            raw_c = pair["chrom"]
-            chrom = f"chr{raw_c}" if (has_chr and not raw_c.startswith("chr")) else raw_c.removeprefix("chr")
+            chrom = bam_contig(pair["chrom"], has_chr)
             ph = check_pair_phasing_in_bam(
                 af, chrom,
                 pair["pos1"], pair["ref1"], pair["alt1"],
