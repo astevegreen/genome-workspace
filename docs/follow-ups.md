@@ -151,3 +151,47 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       merge into their chrX coordinates in the coverage audit (#31). A gnomAD null homozygote count keeps the AF
       instead of `api_error` (#31). Step 10 no longer drops SV/phasing rows when inputs and alignment both use `chr`
       names (#28).
+13. [ ] **Owner decisions from the second audit round of Steps 04-09 (1 Dec), PRs #34-#36.** Same rules as item 12:
+    (xfail) marks a strict `xfail` pin, and each item leads with the recommendation.
+    - **Steps 4 and 5 (#35)**
+      - With the bcftools pre-filter on, `non_ref_calls` is the total record count, so reference calls count as
+        "non-reference genotypes" in the Step 5 summary. (xfail) Recommend: count non-ref calls separately, or drop
+        the figure in pre-filter mode.
+      - A `1/2` genotype at an unsplit site is classed `HOM_ALT` (latent: inputs are split). (xfail) Recommend: `HET`
+        per ALT, flagged, alongside item 11's allele-balance fix.
+      - Step 5's LoF scan accepts a call with no `GQ`; Step 4 scores it below 20. Recommend: align them; the owner
+        picks which way.
+      - Section 2b's subtitle says frameshift, stop-gained or canonical splice, but the filter keeps any VEP `HIGH`
+        impact. Recommend: reword it to "VEP HIGH-impact (e.g. ...)".
+      - A conflicting-P/LP variant can also appear in 2b. Recommend: exclude it from the LoF scan.
+    - **Steps 7 and 8 (#36)**
+      - The couple plain summary labels a gene "Cleared" from 0 rare variants and 0 SVs, even when the partner's
+        >=10x PASS coverage is low. (xfail) Recommend: "not cleared: low coverage" below a cutoff the owner picks.
+      - With BAM results for one partner only, the summary says the BAM callers ran "on both", and the shared-SV note
+        says all have been audited. (xfail) Recommend: name the partner whose BAM was checked.
+      - Sex QC with no non-PAR chrX calls infers `M`. (xfail) Recommend: `UNKNOWN`.
+      - Step 7: a gVCF variant record with a different ALT, or a deletion spanning the marker, counts as reference
+        coverage (`REF_CONFIRMED`). (xfail) Recommend: count only reference blocks as REF.
+      - `run_sample.sh` runs Step 7 before Step 10, so the medication card uses the previous run's Cyrius, T1K and
+        UGT1A1 results, and none on a first run. Recommend: re-render the card after Step 10.
+      - Step 8 skips a carrier gene with no GENCODE CDS entry silently. Recommend: a "not checked" row.
+      - Step 8 shows a male X-linked P/LP hit only if the gene is AD or ACMG, and lists AD or X-linked genes carried
+        by both partners under "Shared AR (25%)". Owner decides.
+      - Step 8 still crashes when a gene's contig is missing from a partner's VCF header. This was left on purpose,
+        because catching it would now print a misleading "Cleared" row. Settle it with the "Cleared" item.
+    - **Step 9 and docs (#34)**
+      - A stale `ref_distributions.json` is reused after the reference panel is rebuilt. Recommend: store a build
+        hash and rebuild on mismatch.
+      - Ancestry markers with an NA frequency are clamped to 0.005. Recommend: drop them.
+      - With zero informative markers, no header is written and a later read crashes. Recommend: always write the
+        header.
+      - `docs/wgs_blind_spots.md` quotes DP 15-20 where the pipeline uses 10x. Owner decides which the doc states.
+      - Minor: the ALL population includes samples with no superpopulation, and the docstring quotes both ~1,500 and
+        ~1,000 markers.
+    - **Merged as technical fixes that can change output (for the owner's review):**
+      - ClinVar significances joined with `|` no longer break the variant tables in the Step 5 `.md` and PDF (#35).
+      - Step 5 skips genes on contigs missing from the VCF index instead of crashing (#35).
+      - Step 7 tables show `.` instead of `nan` for blank cells, and the Step 7 coverage audit reports a gene on a
+        missing contig as 100% no-call instead of crashing (#36).
+      - Couple report section 7 prints marker depth as whole numbers and `-` (#36).
+      - Step 9 now stops on an unindexed VCF or a plink2 error instead of continuing (#34).
