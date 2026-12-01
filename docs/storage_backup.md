@@ -15,7 +15,7 @@ so the CRAM lands in the same folder on the external drive. Alongside it go `<na
 | `flagstat` BAM = CRAM | same read totals by flag class |
 | `idxstats` BAM = CRAM | same mapped / unmapped reads on every contig |
 | `samtools checksum -a` BAM = CRAM | every record identical, in order: flags, sequence, qualities, positions, MAPQ/CIGAR, mates, tags |
-| region read counts BAM = CRAM | the CRAM index works (UGT1A1, SMN, HLA, CYP2D6, FMR1, chrY, chrM, a decoy contig) |
+| region read counts BAM = CRAM | the CRAM index works (a chr1 control region, UGT1A1, SMN, HLA, CYP2D6, FMR1, chrY, chrM, a decoy contig) |
 
 ### Why no reference (`no_ref`), and why CRAM 3.0
 
@@ -26,7 +26,8 @@ contigs it lacks.
 Converting against that FASTA makes samtools 1.22 silently switch the whole file to `embed_ref=2`. The resulting
 `.crai` index gives every slice an alignment span of 0. Quickcheck, flagstat, idxstats and even the record checksums
 all pass, but region queries miss reads: in a test, 9,235 of 19,234 reads in a 100 kb window, and `bcftools mpileup`
-called no sites at all. The script therefore refuses a `--reference` that lacks any of the BAM's contigs.
+called no sites at all. The script therefore refuses a `--reference` that lacks any of the BAM's contigs or has one
+with another length (and one without a `.fai` index).
 
 The default is a **no_ref CRAM**:
 - it stores the bases themselves, so it decodes without any reference FASTA;
