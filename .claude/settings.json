@@ -6,8 +6,7 @@
   "permissions": {
     "ask": [
       "Edit(/.claude/settings.json)",
-      "Edit(/.claude/settings.local.json)",
-      "Edit(/tools/hooks/**)"
+      "Edit(/.claude/settings.local.json)"
     ],
     "deny": [
       "Read(./.env)",
