@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
 Step 3: Sample identity QC.
-  1. BAM vs VCF: re-genotypes ~3,000 of the VCF's own SNVs from the BAM (bcftools mpileup/call) and counts
-     how many agree. Same person: < 5% discordant. Another person: >= 20%. On anything but a match, the BAM
-     is also tried against every other sample's VCF in config/samples.tsv, to name a swap.
+  1. BAM vs VCF: re-genotypes about 2,700 of the VCF's own autosomal SNVs from the BAM (bcftools mpileup/call)
+     and counts how many agree. Same person: < 5% discordant. Another person: >= 20%. On anything but a match,
+     the BAM is also tried against every other sample's VCF in config/samples.tsv, to name a swap.
   2. Genetic sex: chrX/chrY depth from the BAM index and the chrX het/haploid pattern of the VCF, each
      against the sex in config/samples.tsv.
 Writes results/reports/<label>/sample_identity_qc.{md,json} and results/qc/<label>/bam.idxstats.tsv.

@@ -108,11 +108,11 @@ def main() -> None:
     if proc.returncode != 0 or calls_tsv is None:
         lines = [ln for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if "bcf_hdr_check_sanity" not in ln]
         tail = "\n".join(lines)[-2500:].strip() or f"exit {proc.returncode}"
-        print(f"[{label}] PharmCAT failed:\n{tail}")
+        print(f"[{label}] PharmCAT failed:\n{tail}", file=sys.stderr)
         sys.exit(1)
 
     version = ""
-    for line in (proc.stdout + proc.stderr).splitlines():
+    for line in (proc.stdout + "\n" + proc.stderr).splitlines():
         if "PharmCAT" in line and any(ch.isdigit() for ch in line):
             version = line.strip().removeprefix("PharmCAT version:").strip()
             break
