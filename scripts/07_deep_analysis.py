@@ -296,7 +296,10 @@ def run_targeted_marker_genotyping(
                         dp = rec.info.get("DP")
                     gq = sample.get("GQ")
                     ad = sample.get("AD")
-                    if ad and len(ad) > alt_idx and (ad[0] + ad[alt_idx]) > 0:
+                    if (
+                        ad and len(ad) > alt_idx and ad[0] is not None and ad[alt_idx] is not None
+                        and (ad[0] + ad[alt_idx]) > 0
+                    ):
                         ab = round(ad[alt_idx] / (ad[0] + ad[alt_idx]), 3)
                     flt = ";".join(rec.filter.keys()) if len(rec.filter) > 0 else "PASS"
                     status = "VARIANT_PRESENT" if record_is_pass(rec) else "VARIANT_LOW_CONFIDENCE"
