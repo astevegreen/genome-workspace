@@ -79,13 +79,25 @@ def scan_novel_acmg_lof(
     seen_vids: set[str] = set()
 
     cvf = pysam.VariantFile(str(clinvar_vcf)) if (clinvar_vcf and clinvar_vcf.exists()) else None
+    if cvf is not None and cvf.index is None:
+        # _is_clinvar_benign's fetch() needs the index; without it every lookup fails quietly
+        print(
+            f"[Novel ACMG LoF] {clinvar_vcf.name} has no tabix index, so ClinVar Benign/LB calls cannot be "
+            "excluded; run `tabix -p vcf` on it.",
+            file=sys.stderr,
+        )
     try:
         with pysam.VariantFile(str(personal_vcf)) as vf:
+            # A tabix index lists only contigs that carry records; fetch() raises on any other contig
+            # (no index at all still raises, as it should)
+            indexed_contigs = set(vf.index.keys()) if vf.index is not None else None
             for gene in sorted(ACMG_SF_GENES):
                 entry = cds_by_gene.get(gene)
                 if not entry:
                     continue
                 chrom, exons = entry
+                if indexed_contigs is not None and chrom not in indexed_contigs:
+                    continue
                 for ex_s, ex_e in exons:
                     fetch_s = max(0, ex_s - 2)
                     fetch_e = ex_e + 2
@@ -116,9 +128,12 @@ def scan_novel_acmg_lof(
                             vid = f"{rec.chrom}-{rec.pos}-{rec.ref}-{alt}"
                             if vid in known_plp_vids or vid in seen_vids:
                                 continue
+                            # AD of "." or ".,." reads as None per allele; treat it as missing
+                            ad_ref = ad[0] if ad else None
+                            ad_alt = ad[idx] if ad and len(ad) > idx else None
                             ab = (
-                                round(ad[idx] / (ad[0] + ad[idx]), 3)
-                                if ad and len(ad) > idx and (ad[0] + ad[idx]) > 0
+                                round(ad_alt / (ad_ref + ad_alt), 3)
+                                if ad_ref is not None and ad_alt is not None and (ad_ref + ad_alt) > 0
                                 else None
                             )
                             if ab is not None and ab < 0.20:
@@ -151,6 +166,14 @@ def scan_novel_acmg_lof(
 
     print(f"[Novel ACMG LoF] Running VEP on {len(candidates)} coding/splice calls across {len(ACMG_SF_GENES)} ACMG SF {ACMG_SF_VERSION} genes...")
     vep_map = api.query_ensembl_vep_batch(vep_batch_inputs)
+    vep_failed = [c["variant_id"] for c in candidates if vep_map.get(c["variant_id"], {}).get("vep_status") == "api_error"]
+    if vep_failed:
+        # These calls cannot be assessed this run; api_error results are not cached, so a re-run retries them
+        print(
+            f"[Novel ACMG LoF] Ensembl VEP failed for {len(vep_failed)} of {len(candidates)} candidate call(s); "
+            "they were not assessed. Re-run Step 5 to retry.",
+            file=sys.stderr,
+        )
 
     novel_lofs: list[dict[str, Any]] = []
     for c in candidates:
@@ -187,12 +210,14 @@ def render_variant_table(rows: list[dict[str, Any]], include_filter_reason: bool
         cond = (r.get("clndn") or "").replace("|", "; ").replace("_", " ")
         if len(cond) > 80:
             cond = cond[:77] + "..."
+        # ClinVar joins several significances with "|", which would split the Markdown cell
+        clnsig = str(r["clnsig"]).replace("|", "\\|")
         pos_str = f"`{r['chrom']}:{r['pos']} {r['ref']}>{r['alt']}`"
         if len(pos_str) > 36:
             pos_str = f"`{r['chrom']}:{r['pos']} {r['ref'][:8]}..>{r['alt'][:8]}..`"
         row_str = (
             f"| **{r['gene'] or '.'}**{acmg}{comp} | {pos_str} | {r['rsid']} | "
-            f"`{r['gt']}` ({r['zygosity']}) | {qc_str} | {r['clnsig']} ({stars}) | "
+            f"`{r['gt']}` ({r['zygosity']}) | {qc_str} | {clnsig} ({stars}) | "
             f"{r['moi']} | {af_str} | {cond} |"
         )
         if include_filter_reason:
