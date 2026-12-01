@@ -20,7 +20,8 @@ What this does automatically:
    - **Step 5 (`05_annotate_candidates.py`):** Cached gnomAD v4 + Ensembl enrichment (with retry/backoff and 365-day TTL) for P/LP and Conflicting P/LP hits, automated BA1/BS1 artifact & polymorphism flagging, and **unreported rare `HIGH`-impact LoF rescue** across all 84 ACMG SF v3.3 genes (with call-QC and ClinVar Benign/LB exclusion).
    - **Step 7 (`07_deep_analysis.py`):** GENCODE v46 coding-exon CNV/SV filtering (reusing Step 4's ClinVar P/LP gene list and preserving full untruncated gene lists for couple matching), strict `FILTER == PASS` + conservative `MinDP`/`MIN_DP >= 10x` gVCF coverage audit, categorized Clinical / CPIC Tier-1 PGx / Common Trait genotyping (phased- and unphased-safe *APOE*; sex-aware X-linked *G6PD* using `sex` from `config/samples.tsv`; *MT-RNR1* aminoglycoside variants with heteroplasmy fraction), and **CPIC Medication Card** (`pgx_medication_card.md`).
    - **Step 9 (`09_polygenic_risk.py`, automatic once PRS references are built):** Gold-standard local Polygenic Risk Scores across 9 curated PGS Catalog GRCh38 traits, empirically calibrated against unrelated 1000 Genomes GRCh38 superpopulations via PLINK 2.0 (`polygenic_risk_report.md`).
-   - Automatically checks `data/alignments/<label>/` for uploaded `.bam`/`.cram` files.
+   - **Step 10 (`10_bam_blind_spots.py`, only when `data/alignments/<label>/` holds a `.bam`/`.cram`):** BAM blind-spot callers: ExpansionHunter repeat expansions, SMNCopyNumberCaller (*SMN1*/*SMN2*), Cyrius (*CYP2D6*), T1K (HLA), the *UGT1A1* TA repeat and an SV/phasing check (`bam_blind_spots_report.md`; section 4). Skipped when Step 3 fails or the external drive is unplugged. Tools come from `scripts/setup_bam_tools.sh`.
+   - **Step 11 (`11_pharmcat_crosscheck.py`):** PharmCAT cross-check of the medication card (`pharmcat_crosscheck.md`; section 5). Runs after Step 10 so it gets the Cyrius and T1K outside calls; skips itself when PharmCAT is not installed (`scripts/setup_pharmcat.sh`), and a failure leaves the medication card unaffected.
    - **Step 12 (`12_render_pdfs.py`):** renders every `results/reports/<label>/*.md` to a `.pdf` beside it (see section 6).
 3. **`scripts/08_couple_carrier_screen.py`** — Runs sex-concordance QC, shared recessive SNV/indel and transparent SV+SV overlap checks (across full untruncated exonic SV gene lists), reciprocal partner coverage & Ensembl VEP novel-variant rescue, maternal X-linked/MT screening, AD/AD-AR & ACMG SF v3.3 screening, and **auto-generates `results/reports/couple/plain_language_summary.md`**.
 4. **`scripts/13_annual_snapshot.py --sample <label>`** — For every sample, writes this run's snapshot and the "what changed since the last run" report (section 7).
@@ -40,6 +41,21 @@ bash scripts/run_sample.sh partner_a
 
 # One-time setup for Gold-Standard 1000G-calibrated Polygenic Risk Scores (~3.8 GB download)
 bash scripts/setup_prs_references.sh
+
+# One-time tool installs for Step 10 (BAM blind-spot callers) and Step 11 (PharmCAT)
+bash scripts/setup_bam_tools.sh
+bash scripts/setup_pharmcat.sh
+
+# Single steps for one sample (run_sample.sh runs them in this order)
+.venv-wsl/bin/python scripts/03_sample_identity_qc.py --sample partner_a
+.venv-wsl/bin/python scripts/04_carrier_screen.py --sample partner_a
+.venv-wsl/bin/python scripts/05_annotate_candidates.py --sample partner_a
+.venv-wsl/bin/python scripts/07_deep_analysis.py --sample partner_a
+.venv-wsl/bin/python scripts/09_polygenic_risk.py --sample partner_a
+.venv-wsl/bin/python scripts/10_bam_blind_spots.py --sample partner_a --threads 4
+.venv-wsl/bin/python scripts/11_pharmcat_crosscheck.py --sample partner_a
+.venv-wsl/bin/python scripts/12_render_pdfs.py partner_a
+.venv-wsl/bin/python scripts/13_annual_snapshot.py --sample partner_a
 
 # Run automated unit tests
 .venv-wsl/bin/python -m pytest tests/
