@@ -97,6 +97,17 @@ def test_eh_cache_made_with_another_sex_is_rerun(eh) -> None:
     assert len(calls) == 2
 
 
+def test_eh_rerun_message_names_no_sex(eh, capsys) -> None:
+    """The re-run notice must not print the sample's sex (CodeQL: clear-text logging of private data)."""
+    run, calls, out_json = eh
+    run("", json.dumps(_eh_json("Female")))
+    capsys.readouterr()
+    run("M", json.dumps(_eh_json("Male")))
+    out = capsys.readouterr().out.lower()
+    assert "different sex setting" in out
+    assert "female" not in out and "'male'" not in out
+
+
 def test_eh_unreadable_cache_is_rerun_not_a_crash(eh) -> None:
     """A truncated cached JSON used to raise JSONDecodeError and stop the whole step."""
     run, calls, out_json = eh

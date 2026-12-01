@@ -236,9 +236,9 @@ def run_expansion_hunter(
         raw = _load_json_dict(out_json)
         wanted_sex = {"M": "male", "F": "female"}.get(sex)
         cached_sex = str(((raw or {}).get("SampleParameters") or {}).get("Sex") or "").lower()
+        # The message names no sex value: logs carry no personal attributes
         stale = "is unreadable" if raw is None else (
-            f"was made with sex '{cached_sex or 'unset'}', not '{wanted_sex}'"
-            if wanted_sex and cached_sex != wanted_sex else ""
+            "was made with a different sex setting" if wanted_sex and cached_sex != wanted_sex else ""
         )
         if stale:
             print(f"[{sample_label}] Cached ExpansionHunter output {stale}; re-running.")
