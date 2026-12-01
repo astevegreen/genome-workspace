@@ -83,3 +83,71 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       differ. Recommendation: key the rows by position and alleles.
     - Step 9 ancestry: with no readable ancestry markers it silently uses EUR. Recommendation: keep EUR as the
       fallback, but say so in the report.
+12. [ ] **Owner decisions from the overnight audit (30 Nov - 1 Dec).** Fixing any of these changes what a report
+    says or which steps run. Items marked (xfail) are pinned by a strict `xfail` test, so a fix flips that test to a
+    pass. Recommendations come first in each item, most important first within each group.
+    - **Classification and calls**
+      - `lib/genomics.py` `is_strong_conflicting`: the regex wants `Pathogenic_(2)`, but ClinVar's CLNSIGCONF writes
+        `Pathogenic(2)`, so the couple screen probably never sees a strong conflicting variant. (xfail) Recommend:
+        check one record in the reference ClinVar VCF, then accept an optional underscore.
+      - `lib/pgx.py`: a reference call below 10x or not PASS (`REF_LOW_DP`) counts as confirmed reference for every
+        gene except G6PD, while the Indeterminate text says the locus lacked PASS >=10x coverage. (xfail) Recommend:
+        treat it as no call, keeping G6PD's male >=6x exception.
+      - `lib/genomics.py` `normalize_gt_unphased` leaves an unphased `1/0` unsorted, so APOE reads "Unresolved".
+        (xfail) Recommend: sort unphased alleles as phased ones are.
+      - `lib/pgx.py`: a Cyrius alternative with an uncurated allele is silently dropped (`*1/*2;*1/*999` reads Normal).
+        (xfail) Recommend: treat any unscorable alternative as ambiguous.
+      - Newer ClinVar risk terms (`Established_risk_allele`, `Likely_risk_allele`, `Uncertain_risk_allele`) are not
+        classified `RISK_OR_DRUG`. Recommend: the owner decides whether they belong in the risk section.
+    - **Step 10 (BAM callers)**
+      - SMN: with SMN1 CN=2 the interpretation says "silent 2+0 SNP negative" without reading `g.27134T>G_CN`.
+        (xfail) Recommend: when that copy number is >= 1, say "possible 2+0 silent carrier, confirm clinically".
+      - An SV with no flank reads gets depth ratio 0.0 and a DEL reads `CONFIRMED_HOM_DEL`. (xfail) Recommend: a
+        no-flank-coverage result.
+      - Phasing compares one base per site, so cis/trans for indel pairs is unreliable. (xfail) Recommend: mark
+        non-SNV pairs "unphaseable".
+      - ExpansionHunter `NO_CALL` loci count towards "outside normal range". (xfail) Recommend: count them separately.
+      - Unchecked: whether the GRCh38 catalog names the locus `NOTCH2NLC` where the script has `NOTCH2NL`, and
+        whether RFC1 should be classified by repeat size alone (its note says it is motif-dependent).
+      - Step 10 writes `hla_disease_associations.tsv` only when there are associations and never deletes an old one.
+        Recommend: delete it when there are none.
+    - **Identity QC and stale results**
+      - Step 13 snapshots the HLA associations even when Step 3 failed, unlike Steps 7, 8 and 11. (xfail) Recommend:
+        skip them when `bam_results_usable` is False.
+      - An unreadable `sample_identity_qc.json` counts as "no QC", which lets BAM results through. (xfail)
+        Recommend: treat unreadable as FAIL, and keep "no QC" for a missing file only.
+      - `lib/identity.py` `coverage_ratios` gives `y_ratio` 0.0 when there is no chrY contig, which reads as female.
+        (xfail) Recommend: None, so the result is UNCLEAR.
+      - Step 3 carries over the previous BAM verdict when the link target is missing without checking it is the same
+        target. Recommend: carry over only when `alignment_target` matches.
+      - After a failed Step 11 the old `pharmcat_crosscheck.*` stays and Step 13 snapshots it. Recommend: mark it
+        stale or remove it on failure.
+    - **Step 9 and wording**
+      - Step 4: allele balance always uses the first ALT's depth (latent: inputs are split). (xfail) Step 7: a marker
+        on a contig missing from the variant VCF skips the gVCF lookup and shows `NOT_COVERED`. (xfail) Step 9: an
+        indel `other_allele` with an empty `hm_inferOtherAllele` is kept as an SNP (xfail). The reference build
+        drops a second row at the same position. Ancestry silently falls back to EUR. Recommendations as in item 11.
+      - Snapshot diff marks a review-status change with equal stars as "down". (xfail) Recommend: "lateral".
+      - `describe_input_at` calls a `./.` record "a VCF variant call (./.)". (xfail) Recommend: "no call (./.)".
+      - CYP2C19 diplotypes sort as text (`*17/*2`); B27 in a tie isn't labelled "(tied call)"; Cyrius `none` in lower
+        case isn't treated as no call. (xfail each) Recommend: star-number sort, tie label, case-insensitive match.
+      - Celiac: DQA1\*05 with DQB1\*02:02 (no \*02:01) reports half-DQ2; some labs count it as DQ2.5. Null (N) HLA
+        alleles match as their risk allele after suffix stripping. Owner decides both.
+    - **Pipeline behaviour (shell)**
+      - `run_annual_checkup.sh` stops at the first sample whose `run_sample.sh` exits 1 (including a Step 3 failure),
+        so later samples and Steps 8, 13 and 12 never run. Recommend: run every sample, then 8, 13, 12, and exit 1 at
+        the end.
+      - Should a Step 9 or Step 10 failure stop `run_sample.sh` before Steps 11 and 12? Recommend: make them non-fatal
+        like Step 11.
+      - `run_sample.sh` ignores unknown arguments (a typo such as `--force_norm`). Recommend: reject them.
+      - The `chr` normalization branch in `run_sample.sh` lacks the primary-chromosome restriction and is effectively
+        dead. Recommend: remove it.
+      - `setup_references.sh` and `setup_prs_references.sh` downloads aren't atomic, and the PRS script uses fixed
+        `/tmp/plink2*` paths. Recommend: `.part` files renamed after verification, and `mktemp`.
+      - `setup_bam_tools.sh` pipes `--help` into `head` under pipefail, so a SIGPIPE can fail a good install.
+        Recommend: `sed -n 1,10p`. This needs the owner, who runs the install scripts.
+    - **Merged tonight as technical fixes that can change output (for the owner's review):** a malformed Cyrius
+      genotype now reads Indeterminate instead of scoring as Poor/Intermediate (#29). PAR genes' chrY CDS no longer
+      merge into their chrX coordinates in the coverage audit (#31). A gnomAD null homozygote count keeps the AF
+      instead of `api_error` (#31). Step 10 no longer drops SV/phasing rows when inputs and alignment both use `chr`
+      names (#28).
