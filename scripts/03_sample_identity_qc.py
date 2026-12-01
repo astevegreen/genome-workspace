@@ -133,6 +133,7 @@ def main() -> None:
         same = all(prev_bam.get(k) == v for k, v in fp.items()) and prev_bam.get("vcf_mtime") == vcf_mtime
         if same and not args.force and prev_bam.get("status") in ("MATCH", "MISMATCH", "INCONCLUSIVE"):
             bam_check = {**prev_bam, "carried_over": False}
+            bam_check.pop("reason", None)  # left by a run that carried the check over while the BAM was unreadable
             print(f"[{label}] Alignment and VCF unchanged since {previous.get('run_date')}: reusing BAM check ({prev_bam['status']}).")
         else:
             print(f"[{label}] Re-genotyping the VCF's SNVs from {bam.name} (bcftools mpileup/call)...")
@@ -144,7 +145,14 @@ def main() -> None:
                     if other == label or not variants_vcf(other).exists():
                         continue
                     print(f"[{label}] Trying the BAM against {other}'s VCF...")
-                    o = check_bam_against(bam, variants_vcf(other), Path(args.reference), work / other, has_chr, bcftools)
+                    # The swap search only names the other sample; an error in it must not lose this sample's
+                    # verdict (a crash here would leave the previous run's QC file, possibly a PASS, in place)
+                    try:
+                        o = check_bam_against(bam, variants_vcf(other), Path(args.reference), work / other, has_chr, bcftools)
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        print(f"[{label}] Could not check the BAM against {other}'s VCF: {exc}", file=sys.stderr)
+                        first = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+                        o = {"status": "NOT_CHECKED", "error": first[:200]}
                     others.append({"label": other, **o})
                 bam_check["other_samples"] = others
         sid = samples[label].get("sample_id", "")

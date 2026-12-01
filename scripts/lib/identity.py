@@ -119,6 +119,10 @@ def genotype_bam_at_sites(
     calls: dict[tuple[str, int], dict[str, Any]] = {}
     with pysam.VariantFile(str(out_vcf)) as vf:
         for r in vf:
+            # mpileup also emits an indel record anchored at a site's position; keyed by (chrom, pos) it would
+            # replace the SNV call there, and its alleles never equal the site's single-base alleles
+            if len(r.ref or "") != 1 or any(len(a) != 1 for a in (r.alts or ()) if a != "<*>"):
+                continue
             s = r.samples[0]
             calls[(r.chrom.removeprefix("chr"), r.pos)] = {"gt": _gt_alleles(r), "dp": s.get("DP")}
     return calls
@@ -314,6 +318,10 @@ def _pct(x: float | None) -> str:
     return "—" if x is None else f"{100 * x:.1f}%"
 
 
+def _ratio(x: float | None) -> str:
+    return "—" if x is None else f"{x}x"
+
+
 def render_identity_report(label: str, qc: dict[str, Any]) -> str:
     bam = qc.get("bam_check") or {}
     sex = qc.get("sex_check") or {}
@@ -338,6 +346,9 @@ def render_identity_report(label: str, qc: dict[str, Any]) -> str:
             f"different person >= {_pct(MISMATCH_MIN_DISCORDANCE)}){carried} |"
         )
         for o in bam.get("other_samples") or []:
+            if o.get("error"):
+                md.append(f"| BAM vs {o['label']}'s VCF | **{o['status']}** | check failed: {str(o['error']).replace('|', '/')} |")
+                continue
             md.append(
                 f"| BAM vs {o['label']}'s VCF | **{o['status']}** | {_pct(o.get('discordance'))} discordant over "
                 f"{o.get('compared', 0):,} sites |"
@@ -350,8 +361,8 @@ def render_identity_report(label: str, qc: dict[str, Any]) -> str:
     cov = sex.get("bam") or {}
     if cov:
         md.append(
-            f"| Genetic sex, BAM depth | **{cov.get('inferred')}** ({cov.get('status')}) | chrX {cov.get('x_ratio')}x, "
-            f"chrY {cov.get('y_ratio')}x of autosomal depth (XY ~0.5 / ~0.4; XX ~1.0 / <0.1) |"
+            f"| Genetic sex, BAM depth | **{cov.get('inferred')}** ({cov.get('status')}) | chrX {_ratio(cov.get('x_ratio'))}, "
+            f"chrY {_ratio(cov.get('y_ratio'))} of autosomal depth (XY ~0.5 / ~0.4; XX ~1.0 / <0.1) |"
         )
     v = sex.get("vcf") or {}
     if v:
