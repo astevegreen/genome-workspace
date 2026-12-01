@@ -25,9 +25,11 @@ if [[ ! -f "${SAMPLES_TSV}" ]]; then
   exit 1
 fi
 
+# '|| true': read fails when the label is missing, and set -e would exit before the error message below.
+# The awk strips a trailing CR, so a samples.tsv saved with Windows line endings still gives a clean SV_VCF path.
 IFS=$'\t' read -r _lbl SAMPLE_ID SEX RAW_DIR SNP_VCF CNV_VCF SV_VCF < <(
-  awk -F'\t' -v target="${LABEL}" 'NR>1 && $1==target {print; exit}' "${SAMPLES_TSV}"
-)
+  awk -F'\t' -v target="${LABEL}" '{sub(/\r$/, "")} NR>1 && $1==target {print; exit}' "${SAMPLES_TSV}"
+) || true
 
 if [[ -z "${SAMPLE_ID:-}" ]]; then
   echo "ERROR: Sample '${LABEL}' not found in ${SAMPLES_TSV}" >&2
@@ -87,7 +89,8 @@ VAR_NORM="${PROCESSED_DIR}/snp_indel.variants.norm.vcf.gz"
 GVCF_IN="${PROCESSED_DIR}/snp_indel.genome.vcf.gz"
 if [[ "${FORCE_NORM}" -eq 1 || ! -f "${VAR_NORM}" || ! -f "${VAR_NORM}.tbi" ]]; then
   echo "[${LABEL}] Extracting variant-only VCF & running bcftools norm -> ${VAR_NORM}"
-  HAS_CHR="$(bcftools index -s "${GVCF_IN}" | awk '$1 ~ /^chr/ {print "yes"; exit}')"
+  # awk reads to the end: exiting early could kill bcftools with SIGPIPE and, under pipefail, the whole run
+  HAS_CHR="$(bcftools index -s "${GVCF_IN}" | awk '$1 ~ /^chr/ {found = 1} END {if (found) print "yes"}')"
   if [[ "${HAS_CHR}" == "yes" ]]; then
     echo "[${LABEL}] Detected 'chr' contig prefix; harmonizing to GRCh38 (1..22, X, Y, MT)..."
     bcftools annotate --threads "${THREADS}" --rename-chrs "${CHR_MAP}" -Ou "${GVCF_IN}" \

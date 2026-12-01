@@ -33,11 +33,16 @@ FORCE=0
 BAMS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --out-dir) OUT_DIR="$2"; shift 2 ;;
-    --reference) REFERENCE="$2"; shift 2 ;;
-    --threads) THREADS="$2"; shift 2 ;;
+    --out-dir|--reference|--threads)
+      [[ $# -ge 2 ]] || { echo "ERROR: $1 needs a value" >&2; exit 2; }
+      case "$1" in
+        --out-dir) OUT_DIR="$2" ;;
+        --reference) REFERENCE="$2" ;;
+        --threads) THREADS="$2" ;;
+      esac
+      shift 2 ;;
     --force) FORCE=1; shift ;;
-    -h|--help) sed -n '4,30p' "$0"; exit 0 ;;
+    -h|--help) sed -n '4,27p' "$0"; exit 0 ;;
     -*) echo "Unknown option: $1" >&2; exit 2 ;;
     *) BAMS+=("$1"); shift ;;
   esac
@@ -124,17 +129,17 @@ convert_one() {
 
   log "${stem}: flagstat (BAM, CRAM)"
   "${SAMTOOLS}" flagstat -@ "${THREADS}" "${bam}" > "${work}/bam.flagstat"
-  "${SAMTOOLS}" flagstat -@ "${THREADS}" "${ref_opt[@]}" "${part}" > "${work}/cram.flagstat"
+  "${SAMTOOLS}" flagstat -@ "${THREADS}" "${ref_opt[@]}" "${part}" > "${work}/cram.flagstat" || failed=1
   diff -q "${work}/bam.flagstat" "${work}/cram.flagstat" >/dev/null || { echo "FAIL: flagstat differs" >&2; failed=1; }
 
   log "${stem}: idxstats (BAM, CRAM)"
   "${SAMTOOLS}" idxstats "${bam}" > "${work}/bam.idxstats"
-  "${SAMTOOLS}" idxstats "${ref_opt[@]}" "${part}" > "${work}/cram.idxstats"
+  "${SAMTOOLS}" idxstats "${ref_opt[@]}" "${part}" > "${work}/cram.idxstats" || failed=1
   diff -q "${work}/bam.idxstats" "${work}/cram.idxstats" >/dev/null || { echo "FAIL: idxstats differs" >&2; failed=1; }
 
   log "${stem}: checksum of every record (BAM, CRAM)"
-  "${SAMTOOLS}" checksum -a -@ "${THREADS}" "${bam}" | grep -v '^#' > "${work}/bam.checksum"
-  "${SAMTOOLS}" checksum -a -@ "${THREADS}" "${ref_opt[@]}" "${part}" | grep -v '^#' > "${work}/cram.checksum"
+  "${SAMTOOLS}" checksum -a -@ "${THREADS}" "${bam}" | grep -v '^#' > "${work}/bam.checksum" || failed=1
+  "${SAMTOOLS}" checksum -a -@ "${THREADS}" "${ref_opt[@]}" "${part}" | grep -v '^#' > "${work}/cram.checksum" || failed=1
   [[ -s "${work}/bam.checksum" ]] && diff -q "${work}/bam.checksum" "${work}/cram.checksum" >/dev/null \
     || { echo "FAIL: record checksums differ" >&2; failed=1; }
 
@@ -175,7 +180,7 @@ convert_one() {
     echo "bam:         ${bam} (${bam_bytes} bytes)"
     echo "cram:        ${cram} (${cram_bytes} bytes, $((cram_bytes * 100 / bam_bytes))% of the BAM)"
     echo "mode:        CRAM 3.0, ${REFERENCE:+reference ${REFERENCE}}${REFERENCE:-no_ref (decodes without a reference)}"
-    echo "samtools:    $("${SAMTOOLS}" --version | head -1)"
+    echo "samtools:    $("${SAMTOOLS}" --version | sed -n 1p)"  # sed reads it all: no SIGPIPE under pipefail
     echo "quickcheck:  PASS"
     echo "flagstat:    identical"
     echo "idxstats:    identical"
@@ -192,8 +197,14 @@ convert_one() {
   log "${stem}: VERIFIED -> ${cram} ($((cram_bytes / 1000000000)) GB, $((cram_bytes * 100 / bam_bytes))% of the BAM); report ${report}"
 }
 
+# Each BAM in a subshell with set -e on: called as 'convert_one || status=1', bash would ignore set -e inside the
+# function, so a failed samtools view, index, mv or md5sum would run on and still log VERIFIED.
 status=0
 for b in "${BAMS[@]}"; do
-  convert_one "${b}" || status=1
+  set +e
+  (set -e; convert_one "${b}")
+  rc=$?
+  set -e
+  [[ "${rc}" -eq 0 ]] || status=1
 done
 exit "${status}"

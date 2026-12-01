@@ -32,12 +32,15 @@ fi
 
 echo "============================================================"
 echo "Step A: Checking / Updating Reference Databases..."
-bash scripts/setup_references.sh ${REFRESH_FLAG}
+bash scripts/setup_references.sh ${REFRESH_FLAG:+"${REFRESH_FLAG}"}
 
 MALE_LABEL=""
 FEMALE_LABEL=""
 LABELS=()
-while IFS=$'\t' read -r label sample_id sex _rest; do
+# '|| [[ -n ... ]]': read fails on a last line without a newline, which would silently drop that sample
+while IFS=$'\t' read -r label sample_id sex _rest || [[ -n "${label}" ]]; do
+  label="${label%$'\r'}"
+  sex="${sex%$'\r'}"
   [[ -z "${label}" || "${label}" == "label" ]] && continue
   # </dev/null: a tool inside run_sample.sh otherwise reads the rest of samples.tsv from stdin and ends this loop
   bash scripts/run_sample.sh "${label}" < /dev/null
