@@ -242,7 +242,13 @@ def run_gvcf_coverage_audit(
                 })
                 continue
             chrom, exons = entry
-            cov = compute_gene_gvcf_coverage(gvf, chrom, exons, min_pass_dp=10)
+            try:
+                cov = compute_gene_gvcf_coverage(gvf, chrom, exons, min_pass_dp=10)
+            except ValueError:
+                # Contig absent from the gVCF header (e.g. no MT contig): every CDS base is a
+                # no-call, as in the marker lookup below
+                cds_bp = sum(e - s for s, e in exons)
+                cov = {"cds_bp": cds_bp, "pct_ge_10x": 0.0, "pct_ge_1x": 0.0, "pct_0x_nocall": 100.0}
             rows.append({
                 "gene": gene,
                 "panel": panel,
@@ -360,7 +366,9 @@ def run_targeted_marker_genotyping(
 def summarize_risk_and_drug(risk_tsv: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     if not risk_tsv.exists() or risk_tsv.stat().st_size <= 2:
         return pd.DataFrame(), pd.DataFrame()
-    df = pd.read_csv(risk_tsv, sep="\t", dtype=str)
+    # Step 4 writes blank cells for an empty CLNDN, gene or QC value; keep them blank rather than NaN,
+    # which the report tables would print as "nan"
+    df = pd.read_csv(risk_tsv, sep="\t", dtype=str, keep_default_na=False)
     if df.empty:
         return pd.DataFrame(), pd.DataFrame()
     df["clinvar_stars_num"] = pd.to_numeric(df["clinvar_stars"], errors="coerce").fillna(0).astype(int)
@@ -538,7 +546,7 @@ def main() -> None:
         if len(cond) > 90:
             cond = cond[:87] + "..."
         md.append(
-            f"| **{r.get('gene', '.')}** | {r.get('rsid', '.')} | `{r.get('gt', '.')}` | "
+            f"| **{r.get('gene') or '.'}** | {r.get('rsid') or '.'} | `{r.get('gt') or '.'}` | "
             f"{r.get('qc_tier')} ({r.get('dp')}/{r.get('gq')}/{r.get('ab')}) | {r['clinvar_stars_num']}★ | {cond} |"
         )
 
@@ -554,7 +562,7 @@ def main() -> None:
             if len(cond) > 90:
                 cond = cond[:87] + "..."
             md.append(
-                f"| **{r.get('gene', '.')}** | {r.get('rsid', '.')} | `{r.get('gt', '.')}` | "
+                f"| **{r.get('gene') or '.'}** | {r.get('rsid') or '.'} | `{r.get('gt') or '.'}` | "
                 f"{r.get('clnsig', '')} | {r['clinvar_stars_num']}★ | {cond} |"
             )
 

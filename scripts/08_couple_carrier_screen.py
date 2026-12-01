@@ -194,6 +194,18 @@ def _read_exonic_sv_tsv(path: Path) -> pd.DataFrame:
         return pd.DataFrame()
 
 
+def _fmt_dp(dp: Any) -> str:
+    """Marker depth from targeted_markers.tsv: a blank (not covered) cell reads back as NaN and turns
+    the whole column float, so print '-' for missing and whole numbers without '.0', as Step 7 does."""
+    if dp is None or pd.isna(dp):
+        return "-"
+    try:
+        f = float(dp)
+    except (TypeError, ValueError):
+        return str(dp)
+    return str(int(f)) if f.is_integer() else str(dp)
+
+
 def _load_bam_summary(rep_dir: Path) -> dict[str, Any] | None:
     """Step 10 results, or None if absent or the Step 3 identity QC failed for this sample."""
     return load_bam_results(rep_dir)
@@ -496,7 +508,11 @@ def main() -> None:
     fem_bam = _load_bam_summary(fem_rep)
 
     existing_json = out_dir / "couple_carrier_screen.json"
-    if args.from_existing_json and existing_json.exists():
+    if args.from_existing_json and not existing_json.exists():
+        # Without this, the re-render silently became a full fresh run (which fails on the missing VCFs
+        # this option exists for)
+        parser.error(f"--from-existing-json: {existing_json} does not exist; run without the option first")
+    if args.from_existing_json:
         print(f"[Couple] Loading existing couple JSON ({existing_json}) and merging BAM blind-spot findings...")
         prev = json.loads(existing_json.read_text(encoding="utf-8"))
         ref_meta = prev["reference_metadata"]
@@ -593,39 +609,43 @@ def main() -> None:
                 carrier_gene_pairs.append((fem_lbl, male_lbl, h))
 
         checked_gene_partner: set[tuple[str, str]] = set()
-        with pysam.VariantFile(str(male_proc / "snp_indel.genome.vcf.gz")) as male_gvf, \
-             pysam.VariantFile(str(fem_proc / "snp_indel.genome.vcf.gz")) as fem_gvf:
-            for carrier_lbl, partner_lbl, hit in carrier_gene_pairs:
-                gene = hit["gene"]
-                if (gene, partner_lbl) in checked_gene_partner:
-                    continue
-                checked_gene_partner.add((gene, partner_lbl))
-                cds_entry = cds_by_gene.get(gene)
-                if not cds_entry:
-                    continue
-                chrom, exons = cds_entry
-                partner_proc = male_proc if partner_lbl == male_lbl else fem_proc
-                partner_gvf = male_gvf if partner_lbl == male_lbl else fem_gvf
-                cov = compute_gene_gvcf_coverage(partner_gvf, chrom, exons, min_pass_dp=10)
-                rare_vars = scan_partner_gene_for_rare_coding_variants(
-                    partner_proc / "snp_indel.variants.norm.vcf.gz", gene, chrom, exons, api
-                )
-                partner_svs = (male_sv_genes if partner_lbl == male_lbl else fem_sv_genes).get(gene, [])
-                partner_rescue_rows.append({
-                    "carrier_partner": carrier_lbl,
-                    "checked_partner": partner_lbl,
-                    "gene": gene,
-                    "moi": hit["moi"],
-                    "carrier_variant": hit["variant_id"],
-                    "carrier_rsid": hit["rsid"],
-                    "carrier_evidence": f"{hit['evidence_tier']} ({hit['clnsig']})",
-                    "partner_cds_bp": cov["cds_bp"],
-                    "partner_pct_ge_10x": cov["pct_ge_10x"],
-                    "partner_rare_coding_count": len(rare_vars),
-                    "partner_rare_coding_variants": rare_vars,
-                    "partner_exonic_sv_count": len(partner_svs),
-                })
-        api.save()
+        # Save the annotation cache even if a later gene fails, so a re-run does not re-query
+        # every VEP/gnomAD answer already fetched
+        try:
+            with pysam.VariantFile(str(male_proc / "snp_indel.genome.vcf.gz")) as male_gvf, \
+                 pysam.VariantFile(str(fem_proc / "snp_indel.genome.vcf.gz")) as fem_gvf:
+                for carrier_lbl, partner_lbl, hit in carrier_gene_pairs:
+                    gene = hit["gene"]
+                    if (gene, partner_lbl) in checked_gene_partner:
+                        continue
+                    checked_gene_partner.add((gene, partner_lbl))
+                    cds_entry = cds_by_gene.get(gene)
+                    if not cds_entry:
+                        continue
+                    chrom, exons = cds_entry
+                    partner_proc = male_proc if partner_lbl == male_lbl else fem_proc
+                    partner_gvf = male_gvf if partner_lbl == male_lbl else fem_gvf
+                    cov = compute_gene_gvcf_coverage(partner_gvf, chrom, exons, min_pass_dp=10)
+                    rare_vars = scan_partner_gene_for_rare_coding_variants(
+                        partner_proc / "snp_indel.variants.norm.vcf.gz", gene, chrom, exons, api
+                    )
+                    partner_svs = (male_sv_genes if partner_lbl == male_lbl else fem_sv_genes).get(gene, [])
+                    partner_rescue_rows.append({
+                        "carrier_partner": carrier_lbl,
+                        "checked_partner": partner_lbl,
+                        "gene": gene,
+                        "moi": hit["moi"],
+                        "carrier_variant": hit["variant_id"],
+                        "carrier_rsid": hit["rsid"],
+                        "carrier_evidence": f"{hit['evidence_tier']} ({hit['clnsig']})",
+                        "partner_cds_bp": cov["cds_bp"],
+                        "partner_pct_ge_10x": cov["pct_ge_10x"],
+                        "partner_rare_coding_count": len(rare_vars),
+                        "partner_rare_coding_variants": rare_vars,
+                        "partner_exonic_sv_count": len(partner_svs),
+                    })
+        finally:
+            api.save()
 
         # 3. Maternal X-linked & Mitochondrial screening
         maternal_x_snv = [h for h in fem_hits if h["chrom"] == "X"]
@@ -859,8 +879,8 @@ def main() -> None:
     ])
     for _, r in tm_merged.iterrows():
         md.append(
-            f"| {r['category']} | **{r['gene']}** | {r['rsid']} | `{r[f'gt_{male_lbl}']}` ({r[f'dp_{male_lbl}']}) | "
-            f"`{r[f'gt_{fem_lbl}']}` ({r[f'dp_{fem_lbl}']}) | {r['description']} |"
+            f"| {r['category']} | **{r['gene']}** | {r['rsid']} | `{r[f'gt_{male_lbl}']}` ({_fmt_dp(r[f'dp_{male_lbl}'])}) | "
+            f"`{r[f'gt_{fem_lbl}']}` ({_fmt_dp(r[f'dp_{fem_lbl}'])}) | {r['description']} |"
         )
 
     if male_bam or fem_bam:
