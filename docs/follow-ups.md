@@ -195,3 +195,29 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
         missing contig as 100% no-call instead of crashing (#36).
       - Couple report section 7 prints marker depth as whole numbers and `-` (#36).
       - Step 9 now stops on an unindexed VCF or a plink2 error instead of continuing (#34).
+14. [ ] **Owner decisions from the second audit pass of Steps 03, 10, 11 and 13 (1 Dec), PRs #38-#40.** Same rules
+    as item 12.
+    - **Steps 3 and 11 (#38)**
+      - If the sample's own BAM check crashes (a bcftools error, a missing `.bai`, an unreadable reference), Step 3
+        writes nothing, so the previous `sample_identity_qc.json`, possibly a PASS, stays and Steps 7, 11 and 13 keep
+        using BAM results. (xfail) Recommend: catch the error, write FAIL with `bam_check.status: ERROR`, exit 1.
+      - After an identity QC failure, Step 11's UGT1A1 note reads "no BAM TA-repeat count (Step 10 not run)" even
+        when Step 10 ran. Recommend: "BAM results withheld: sample identity QC failed".
+    - **Step 10 (#39)**
+      - `bam_repeat_expansions.tsv` and `bam_sv_verification.tsv` are written only when they have rows and are
+        never removed, so last run's file can sit beside a report saying "Unavailable". (xfail) Recommend: handle
+        them like `hla_disease_associations.tsv` in item 12 (header-only file or delete when there are no rows).
+      - Phasing crashes on a contig the alignment lacks (for example `chrM` against a BAM that names it `MT`).
+        (xfail) Recommend: keep the row with a verdict such as `CONTIG_NOT_IN_ALIGNMENT` (owner picks the wording),
+        and map `M`/`MT` to the alignment's name.
+      - Step 10 now deletes the temporary `t1k/t1k_input.bam` it extracts from a CRAM once T1K has run (it holds
+        every unmapped read and is rebuilt on each T1K run). Owner: say if it should be kept for inspection.
+    - **Merged as technical fixes that can change output (for the owner's review):**
+      - Step 3 no longer counts an indel record at a check site as a genotype mismatch, which can slightly lower the
+        BAM-vs-VCF discordance (#38).
+      - An error while testing the BAM against another sample's VCF is recorded as `NOT_CHECKED` instead of crashing
+        and leaving the old QC file (#38).
+      - ExpansionHunter re-runs when its cached output was made with a different sex than `samples.tsv` gives, so
+        FMR1 and AR are genotyped with the right sex (#39). Its console notice names no sex value (#40).
+      - A caller (ExpansionHunter, SMNCopyNumberCaller, Cyrius, T1K) that fails but leaves an output file no longer
+        has that file reused as a good result on the next run. The file is renamed to `<name>.failed` (#39).
