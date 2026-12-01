@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -66,10 +67,7 @@ def _site_ok(rec: Any) -> bool:
     gt = s.get("GT")
     if not gt or len(gt) != 2 or any(a is None for a in gt) or not any(a > 0 for a in gt):
         return False
-    try:
-        dp, gq = s.get("DP"), s.get("GQ")
-    except KeyError:
-        return False
+    dp, gq = s.get("DP"), s.get("GQ")  # None when the FORMAT key is absent from the header
     return dp is not None and dp >= SITE_MIN_DP and (gq is None or gq >= SITE_MIN_GQ)
 
 
@@ -110,9 +108,10 @@ def genotype_bam_at_sites(
         for s in sites:
             fh.write(f"{'chr' if has_chr else ''}{s['chrom']}\t{s['pos']}\n")
     out_vcf = work_dir / "identity_bam_calls.vcf"
+    q = shlex.quote
     cmd = (
-        f"{bcftools} mpileup -f '{fasta}' -R '{regions}' -a FORMAT/AD,FORMAT/DP -q 20 -Q 20 -Ou '{bam_path}' "
-        f"| {bcftools} call -m -Ov -o '{out_vcf}'"
+        f"{q(bcftools)} mpileup -f {q(str(fasta))} -R {q(str(regions))} -a FORMAT/AD,FORMAT/DP -q 20 -Q 20 "
+        f"-Ou {q(str(bam_path))} | {q(bcftools)} call -m -Ov -o {q(str(out_vcf))}"
     )
     proc = subprocess.run(["bash", "-o", "pipefail", "-c", cmd], capture_output=True, text=True)
     if proc.returncode != 0:
