@@ -224,8 +224,8 @@ def test_expansion_hunter_parses_loci_and_flags(step10, eh_setup, monkeypatch) -
     assert {r["locus"] for r in res["flagged"]} == {"HTT", "DMPK"}
     assert res["sex_used"] == "Male"
 
-    # A second run reuses the output and does not call the tool again
-    again = step10.run_expansion_hunter(bam, fasta, "F", work, "s", 2, has_chr=False)
+    # A second run with the same sex reuses the output and does not call the tool again
+    again = step10.run_expansion_hunter(bam, fasta, "M", work, "s", 2, has_chr=False)
     assert again["n_loci"] == 5 and len(calls) == 1
 
 

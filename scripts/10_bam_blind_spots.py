@@ -151,6 +151,31 @@ def bam_contig(raw_chrom: str, has_chr: bool) -> str:
     return f"chr{bare}" if has_chr else bare
 
 
+def _set_aside(*paths: Path) -> None:
+    """Rename failed or unreadable caller outputs to <name>.failed.
+
+    Each caller is skipped when its output file exists, so an output left by a failed run would otherwise be
+    reused as a good result on the next run. The .failed copy stays for debugging.
+    """
+    for p in paths:
+        if p.exists():
+            os.replace(p, p.with_name(p.name + ".failed"))
+
+
+def _load_json_dict(path: Path) -> dict[str, Any] | None:
+    """A JSON object from path, or None when the file is unreadable, truncated or not an object."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _one_line(text: Any) -> str:
+    """Collapse a caller's stderr tail to one line, so it cannot break the report's markdown."""
+    return " ".join(str(text).split())
+
+
 def find_tool(name: str) -> str | None:
     found = shutil.which(name)
     if found:
@@ -204,21 +229,38 @@ def run_expansion_hunter(
     elif sex == "F":
         cmd.extend(["--sex", "female"])
 
-    if not out_json.exists():
+    raw: dict[str, Any] | None = None
+    if out_json.exists():
+        # Reuse the cached output only if it parses and was made with the sex asked for now (the X-linked
+        # loci, FMR1 and AR among them, are genotyped differently for a male); otherwise re-run.
+        raw = _load_json_dict(out_json)
+        wanted_sex = {"M": "male", "F": "female"}.get(sex)
+        cached_sex = str(((raw or {}).get("SampleParameters") or {}).get("Sex") or "").lower()
+        stale = "is unreadable" if raw is None else (
+            f"was made with sex '{cached_sex or 'unset'}', not '{wanted_sex}'"
+            if wanted_sex and cached_sex != wanted_sex else ""
+        )
+        if stale:
+            print(f"[{sample_label}] Cached ExpansionHunter output {stale}; re-running.")
+            _set_aside(out_json)
+            raw = None
+    if raw is None:
         print(f"[{sample_label}] Running ExpansionHunter ({len(REPEAT_THRESHOLDS)} GRCh38 repeat loci)...")
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:
+            _set_aside(out_json)
             return {
                 "status": "ERROR",
                 "error": (proc.stderr or proc.stdout or f"exit {proc.returncode}")[-500:],
             }
+        if not out_json.exists():
+            return {"status": "ERROR", "error": f"ExpansionHunter exited 0 but wrote no {out_json.name}"}
+        raw = _load_json_dict(out_json)
+        if raw is None:
+            _set_aside(out_json)
+            return {"status": "ERROR", "error": f"ExpansionHunter wrote an unreadable {out_json.name}"}
     else:
         print(f"[{sample_label}] Reusing existing ExpansionHunter output: {out_json}")
-    if not out_json.exists():
-        return {"status": "ERROR", "error": f"ExpansionHunter exited 0 but wrote no {out_json.name}"}
-
-    with open(out_json, encoding="utf-8") as f:
-        raw = json.load(f)
 
     loci_rows: list[dict[str, Any]] = []
     flagged: list[dict[str, Any]] = []
@@ -347,6 +389,7 @@ def run_smn_caller(
             cmd += ["--reference", str(fasta_path.resolve())]
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0 or not tsv_path.exists():
+            _set_aside(tsv_path, json_path)
             return {
                 "status": "ERROR",
                 "error": (proc.stderr or proc.stdout or f"exit {proc.returncode}")[-500:],
@@ -354,7 +397,11 @@ def run_smn_caller(
     else:
         print(f"[{sample_label}] Reusing existing SMNCopyNumberCaller output: {tsv_path}")
 
-    return parse_smn_results(tsv_path, json_path)
+    try:
+        return parse_smn_results(tsv_path, json_path)
+    except (OSError, ValueError, csv.Error) as e:
+        _set_aside(tsv_path, json_path)
+        return {"status": "ERROR", "error": f"unreadable SMNCopyNumberCaller output ({e}); it re-runs next time"}
 
 
 def run_cyrius(
@@ -386,6 +433,7 @@ def run_cyrius(
             cmd += ["--reference", str(fasta_path.resolve())]
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0 or not tsv_path.exists():
+            _set_aside(tsv_path, json_path)
             return {
                 "status": "ERROR",
                 "error": (proc.stderr or proc.stdout or f"exit {proc.returncode}")[-500:],
@@ -394,16 +442,19 @@ def run_cyrius(
         print(f"[{sample_label}] Reusing existing Cyrius output: {tsv_path}")
 
     row: dict[str, Any] = {}
-    with open(tsv_path, encoding="utf-8") as f:
-        reader = csv.DictReader(f, delimiter="\t")
-        row = next(reader, {})
-
     raw_json: dict[str, Any] = {}
-    if json_path.exists():
-        with open(json_path, encoding="utf-8") as f:
-            j = json.load(f)
-            if isinstance(j, dict) and j:
-                raw_json = next(iter(j.values())) if "Genotype" not in j else j
+    try:
+        with open(tsv_path, encoding="utf-8") as f:
+            reader = csv.DictReader(f, delimiter="\t")
+            row = next(reader, {})
+        if json_path.exists():
+            with open(json_path, encoding="utf-8") as f:
+                j = json.load(f)
+                if isinstance(j, dict) and j:
+                    raw_json = next(iter(j.values())) if "Genotype" not in j else j
+    except (OSError, ValueError, csv.Error) as e:
+        _set_aside(tsv_path, json_path)
+        return {"status": "ERROR", "error": f"unreadable Cyrius output ({e}); it re-runs next time"}
 
     gt = row.get("Genotype") or raw_json.get("Genotype")
     flt = row.get("Filter") or raw_json.get("Filter")
@@ -524,20 +575,27 @@ def run_t1k_hla(
                 t1k_bam = t1k_input_bam(bam_path, coord_fa, t1k_dir, fasta_path, threads)
             except RuntimeError as e:
                 return {"status": "ERROR", "error": str(e)}
-        cmd = [
-            t1k_bin,
-            "-b", str(_space_free_alignment(t1k_bam, t1k_dir)),
-            "-f", str(seq_fa),
-            "-c", str(coord_fa),
-            "--preset", "hla-wgs",
-            "-t", str(threads),
-            "-o", sample_label,
-            "--od", str(t1k_dir),
-            "--alleleDigitUnits", "2",
-            "--alleleDelimiter", ":",
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        try:
+            cmd = [
+                t1k_bin,
+                "-b", str(_space_free_alignment(t1k_bam, t1k_dir)),
+                "-f", str(seq_fa),
+                "-c", str(coord_fa),
+                "--preset", "hla-wgs",
+                "-t", str(threads),
+                "-o", sample_label,
+                "--od", str(t1k_dir),
+                "--alleleDigitUnits", "2",
+                "--alleleDelimiter", ":",
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+        finally:
+            if t1k_bam != bam_path:
+                # The CRAM extract holds every unmapped read (gigabytes); it is rebuilt whenever T1K re-runs
+                for p in (t1k_bam, Path(f"{t1k_bam}.bai")):
+                    p.unlink(missing_ok=True)
         if proc.returncode != 0 or not geno_tsv.exists():
+            _set_aside(geno_tsv)
             return {
                 "status": "ERROR",
                 "error": (proc.stderr or proc.stdout or f"exit {proc.returncode}")[-500:],
@@ -545,7 +603,11 @@ def run_t1k_hla(
     else:
         print(f"[{sample_label}] Reusing existing T1K output: {geno_tsv}")
 
-    parsed = parse_t1k_genotype(geno_tsv)
+    try:
+        parsed = parse_t1k_genotype(geno_tsv)
+    except (OSError, ValueError) as e:
+        _set_aside(geno_tsv)
+        return {"status": "ERROR", "error": f"unreadable T1K output ({e}); it re-runs next time"}
     return {
         "status": "OK",
         "tool": "T1K (--preset hla-wgs)",
@@ -896,7 +958,7 @@ def render_bam_report(
             f"| **Interpretation** | **{smn_res['interpretation']}** |",
         ])
     else:
-        md.append(f"_Unavailable: {smn_res.get('status')} ({smn_res.get('error', '')})_")
+        md.append(f"_Unavailable: {smn_res.get('status')} ({_one_line(smn_res.get('error', ''))})_")
 
     md.extend([
         "",
@@ -914,7 +976,7 @@ def render_bam_report(
             f"| **CPIC Guidance** | {cyrius_res['cpic_guidance']} |",
         ])
     else:
-        md.append(f"_Unavailable: {cyrius_res.get('status')} ({cyrius_res.get('error', '')})_")
+        md.append(f"_Unavailable: {cyrius_res.get('status')} ({_one_line(cyrius_res.get('error', ''))})_")
 
     md.extend([
         "",
@@ -944,7 +1006,7 @@ def render_bam_report(
                 f"**{r['classification']}** | {r['coverage']}x |"
             )
     else:
-        md.append(f"_Unavailable: {eh_res.get('status')} ({eh_res.get('error', '')})_")
+        md.append(f"_Unavailable: {eh_res.get('status')} ({_one_line(eh_res.get('error', ''))})_")
 
     md.extend([
         "",
@@ -1009,7 +1071,7 @@ def render_bam_report(
             "HLA typing from short reads is research-grade, so confirm any positive with clinical HLA typing._"
         )
     else:
-        md.append(f"_Unavailable: {hla_res.get('status')} ({hla_res.get('error', '')})_")
+        md.append(f"_Unavailable: {hla_res.get('status')} ({_one_line(hla_res.get('error', ''))})_")
 
     md.extend(["", "## 7. HLA Disease Associations (Celiac HLA-DQ2/DQ8, HLA-B27)", ""])
     associations = interpret_hla_associations(hla_res)
@@ -1039,7 +1101,7 @@ def render_bam_report(
 def render_ugt1a1_section(ugt: dict[str, Any] | None) -> list[str]:
     ugt = ugt or {"status": "NOT_RUN"}
     if "counts" not in ugt:
-        return [f"_Unavailable: {ugt.get('status')} ({ugt.get('error', '')})_"]
+        return [f"_Unavailable: {ugt.get('status')} ({_one_line(ugt.get('error', ''))})_"]
     if ugt["status"] == "OK":
         verdict = f"**{ugt['diplotype']}**"
     elif ugt["status"] == "LOW_DEPTH":

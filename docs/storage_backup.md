@@ -56,7 +56,8 @@ regions Cyrius and SMNCopyNumberCaller use), comparing the BAM with a CRAM made 
 
 T1K's `bam-extractor` is built on the samtools 0.1.19 API: it cannot read CRAM, and it opens its input twice, so a
 pipe does not work either. For a CRAM, Step 10 writes `t1k/t1k_input.bam` holding the reads T1K's whole-file scan
-would pick: the HLA gene regions, every decoy / unplaced / EBV contig, and the unmapped reads.
+would pick: the HLA gene regions, every decoy / unplaced / EBV contig, and the unmapped reads. It is deleted once T1K
+has run, since it holds every unmapped read; a later T1K run extracts it again.
 
 On the full BAM this reproduced 96% of T1K's candidate reads. HLA-A, HLA-B, HLA-DQA1 and HLA-DQB1 (the genes the card,
 PharmCAT and the HLA associations use) came out identical, qualities included. Two genes the pipeline does not use
