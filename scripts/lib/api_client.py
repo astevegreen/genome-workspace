@@ -172,7 +172,7 @@ class CachedAnnotationClient:
             return out
         try:
             payload = resp.json()
-            if "errors" in payload and not payload.get("data", {}).get("variant"):
+            if "errors" in payload and not (payload.get("data") or {}).get("variant"):
                 # gnomAD returns an error message "Variant not found" when truly absent
                 errs = " ".join(str(e.get("message", "")) for e in payload["errors"]).lower()
                 if "not found" in errs:
