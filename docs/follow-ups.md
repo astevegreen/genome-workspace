@@ -54,3 +54,32 @@ Build items agreed on 25 Nov 2026, in order. Tick each off with the commit that 
    headless Chrome `--print-to-pdf`) for six reports. Step 12 (`scripts/12_render_pdfs.py`) now renders every report
    `.md` the same way at the end of `run_sample.sh` and for the couple in `run_annual_checkup.sh`. Re-rendered on
    25 Nov for both samples and the couple (16 PDFs).
+
+Filed by the overnight session on 30 Nov 2026. These wait on the owner and are not built.
+
+9. [ ] **Run the `tools/` node tests in CI (owner, workflow change).** `node --test tools/` covers the handoff
+   notes and hooks but runs only by hand (a few minutes). Proposal: a second job in `.github/workflows/ci.yml` with
+   `actions/setup-node` and `node --test tools/`, path-filtered to `tools/**`. This changes a workflow, so it needs
+   the rail audit first.
+10. [ ] **More blind-spot callers (owner: scope and tool install).** Step 10 already covers *SMN1*/*SMN2*
+    (SMNCopyNumberCaller), *FMR1* and the other repeat loci (ExpansionHunter), *CYP2D6* (Cyrius) and HLA (T1K).
+    `docs/wgs_blind_spots.md` still lists *HBA1*/*HBA2*, *CYP21A2*, *GBA1* and *PMS2* as unhandled. Proposal: add
+    Illumina Paraphase, which calls copy number and variants in these paralog genes (and *SMN1*, as a cross-check)
+    from a BAM/CRAM. It would be a new Step 10 section, installed by `setup_bam_tools.sh`. Recommendation: do
+    Paraphase first (one tool covers four genes), and keep every result labelled "screening only, confirm
+    clinically", as the existing callers are.
+11. [ ] **Edge cases the new synthetic tests found (owner: they change what reports say).** Three are pinned by a
+    strict `xfail` test, marked (xfail); a fix flips that test to a pass.
+    - Step 4 `evaluate_personal_call` always takes allele balance from the first ALT's depth, so a `0/2` call at an
+      unsplit multi-allelic site gets the wrong balance and tier. It is latent, because inputs are normalized and
+      split. (xfail) Recommendation: use the called ALT's depth.
+    - Step 7 marker genotyping: when the variant VCF has no records on a marker's contig (for example no MT calls
+      at all), the error path also skips the gVCF lookup, so a covered reference site shows `NOT_COVERED` instead
+      of `REF_CONFIRMED`. (xfail) Recommendation: fix it, so the gVCF lookup still runs.
+    - Step 9 `_stream_pgs_to_chrom_buckets`: a scoring row whose `other_allele` is an indel and whose
+      `hm_inferOtherAllele` is empty is kept as if it were an SNP, so it can match any SNP at that position. (xfail)
+      Recommendation: skip such rows.
+    - Step 9 reference build: a second row at the same position within one score is dropped even if its alleles
+      differ. Recommendation: key the rows by position and alleles.
+    - Step 9 ancestry: with no readable ancestry markers it silently uses EUR. Recommendation: keep EUR as the
+      fallback, but say so in the report.
