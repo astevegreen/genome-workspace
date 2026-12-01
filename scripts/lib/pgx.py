@@ -27,12 +27,16 @@ _CYP2D6_ALLELE_AV: dict[str, float] = {
 
 
 def _cyp2d6_haplotype_av(hap: str) -> float | None:
-    """Compute CPIC activity value for a single CYP2D6 haplotype (handles tandems '+' and copies 'xN')."""
+    """Compute CPIC activity value for a single CYP2D6 haplotype (handles tandems '+' and copies 'xN').
+
+    Returns None when the haplotype cannot be parsed, including an empty haplotype or tandem part
+    (e.g. the halves of a malformed '*1/' or '*1+'), so a missing allele never scores as no function.
+    """
     total = 0.0
     for part in hap.strip().split("+"):
         part = part.strip()
         if not part:
-            continue
+            return None
         m = re.match(r"^(\*\d+)(?:x(\d+))?$", part)
         if not m:
             return None
@@ -68,12 +72,10 @@ def interpret_cyp2d6_cyrius(
     options = [opt.strip() for opt in gt.split(";") if opt.strip()]
     scores: list[float | None] = []
     for opt in options:
-        if "/" in opt:
-            haps = opt.split("/")
-            avs = [_cyp2d6_haplotype_av(h) for h in haps]
-            scores.append(sum(avs) if all(v is not None for v in avs) else None)
-        else:
-            scores.append(_cyp2d6_haplotype_av(opt))
+        # A diplotype is exactly two haplotypes; anything else is unparseable, not a single-copy score
+        haps = opt.split("/")
+        avs = [_cyp2d6_haplotype_av(h) for h in haps] if len(haps) == 2 else [None]
+        scores.append(sum(avs) if all(v is not None for v in avs) else None)
 
     valid_scores = [s for s in scores if s is not None]
     if not valid_scores or len(set(valid_scores)) > 1:
@@ -184,6 +186,8 @@ def normalize_hla_allele(allele: str | None) -> str | None:
         return None
     # Strip expression suffixes (N, L, S, Q...) from the second field for risk-allele matching
     second = re.sub(r"[A-Z]+$", "", parts[1])
+    if not second:
+        return None  # e.g. 'A*02:N': no protein field left to match on
     return f"{gene}*{parts[0]}:{second}"
 
 
@@ -196,7 +200,7 @@ def hla_slots(hla: dict[str, Any], gene: str) -> list[tuple[list[str], float | N
     genotypes: dict[str, list[str]] = hla.get("genotypes") or {}
     gene_q = (hla.get("qualities") or {}).get(gene) or []
     slots: list[tuple[list[str], float | None]] = []
-    for i, raw in enumerate(genotypes.get(gene, [])):
+    for i, raw in enumerate(genotypes.get(gene) or []):  # a gene saved as null has no calls
         cands: list[str] = []
         for c in str(raw).split(","):
             n = normalize_hla_allele(c)
