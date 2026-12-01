@@ -203,15 +203,17 @@ def find_previous_snapshot(snap_dir: Path, run_date: str) -> Path | None:
     """Latest <date>.json in snap_dir dated strictly before run_date."""
     if not snap_dir.is_dir():
         return None
-    earlier = []
+    # Compare parsed dates, not stems: fromisoformat also accepts the basic form (20260105), which sorts wrongly as text.
+    cutoff = datetime.date.fromisoformat(run_date)
+    earlier: list[tuple[datetime.date, Path]] = []
     for p in snap_dir.glob("*.json"):
         try:
-            datetime.date.fromisoformat(p.stem)
+            d = datetime.date.fromisoformat(p.stem)
         except ValueError:
             continue
-        if p.stem < run_date:
-            earlier.append(p)
-    return max(earlier, key=lambda p: p.stem) if earlier else None
+        if d < cutoff:
+            earlier.append((d, p))
+    return max(earlier)[1] if earlier else None
 
 
 def _row(section: str, key: str, gene: str, old: str, new: str, note: str = "", direction: str = "") -> dict[str, str]:

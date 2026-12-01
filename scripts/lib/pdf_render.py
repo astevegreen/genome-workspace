@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import urllib.parse
 from pathlib import Path
 
 import markdown
@@ -58,7 +59,7 @@ def normalize_markdown(text: str) -> str:
             starts_table = bool(_TABLE_ROW.match(line)) and not _TABLE_ROW.match(prev)
             if (starts_list or starts_table) and not prev.lstrip().startswith(">"):
                 out.append("")
-        out.append(line if in_fence else escape_star_alleles(line))
+        out.append(line if in_fence else escape_star_alleles(escape_raw_html(line)))
         prev = line
     return "\n".join(out) + "\n"
 
@@ -75,6 +76,22 @@ def escape_star_alleles(line: str) -> str:
     if len(parts) % 2 == 0:  # unbalanced backticks: leave the line as written
         return line
     return "`".join(_STAR_ALLELE.sub(r"\\*", p) if i % 2 == 0 else p for i, p in enumerate(parts))
+
+
+_TAG_START = re.compile(r"<(?=[A-Za-z/!?])")
+
+
+def escape_raw_html(line: str) -> str:
+    """Escape a '<' that would open an HTML tag ('<DEL>', 'data/<label>/') outside code spans.
+
+    The reports carry no HTML of their own, but Python-Markdown passes tag-like text through as raw HTML, so
+    the browser would drop it from the PDF. Code spans already escape their content. With unbalanced backticks
+    no code span exists, so the whole line is escaped.
+    """
+    parts = line.split("`")
+    if len(parts) % 2 == 0:
+        return _TAG_START.sub("&lt;", line)
+    return "`".join(_TAG_START.sub("&lt;", p) if i % 2 == 0 else p for i, p in enumerate(parts))
 
 
 def max_table_columns(text: str) -> int:
@@ -173,9 +190,11 @@ def _browser_path(path: Path, browser: str) -> str:
 
 
 def _file_url(path: Path, browser: str) -> str:
-    p = _browser_path(path, browser)
     if _is_windows_exe(browser):
-        return "file:///" + p.replace("\\", "/").lstrip("/")
+        p = _browser_path(path, browser).replace("\\", "/")
+        if p.startswith("//"):  # UNC path (\\wsl.localhost\...): the server goes in the URL's host part
+            return "file:" + urllib.parse.quote(p, safe="/:")
+        return "file:///" + urllib.parse.quote(p.lstrip("/"), safe="/:")
     return path.resolve().as_uri()
 
 

@@ -240,7 +240,7 @@ def _fmt_score(v: Any) -> str:
         return ""
     try:
         return f"{float(v):g}" if float(v) != int(float(v)) else f"{float(v):.1f}"
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: int(float('inf'))
         return str(v)
 
 
