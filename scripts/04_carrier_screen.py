@@ -252,16 +252,24 @@ def screen_snp_indels(
                         str(personal_vcf),
                     ],
                     check=True,
-                    stderr=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
                 )
                 scan_vcf = tmp_path
                 personal_stats["total_variant_records"] = total_records
                 personal_stats["non_ref_calls"] = total_records
                 used_prefilter = True
-            except Exception:
+            except Exception as exc:
+                # The full scan gives the same hits, only slower; say why the fast path was skipped
+                stderr_lines = (getattr(exc, "stderr", None) or "").strip().splitlines()
+                detail = stderr_lines[-1] if stderr_lines else str(exc)
+                print(
+                    f"[SNP/Indel] bcftools pre-filter failed ({detail}); falling back to a full scan.",
+                    file=sys.stderr,
+                )
                 scan_vcf = personal_vcf
-                if tmp_path.exists():
-                    tmp_path.unlink(missing_ok=True)
+                tmp_path.unlink(missing_ok=True)
                 tmp_path = None
 
     try:
