@@ -233,3 +233,6 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
         FMR1 and AR are genotyped with the right sex (#39). Its console notice names no sex value (#40).
       - A caller (ExpansionHunter, SMNCopyNumberCaller, Cyrius, T1K) that fails but leaves an output file no longer
         has that file reused as a good result on the next run. The file is renamed to `<name>.failed` (#39).
+15. [x] **G7: merge Dependabot #12 (setup-uv 7.6.0 to 10.4.0).** Squash-merged 2 Dec 2026 as c27a419. The release
+    notes for 8, 9 and 10 break nothing in `ci.yml`, and CI passed on the PR and on `main`. The owner waived the rail
+    audit for this PR.
