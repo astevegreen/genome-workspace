@@ -7,7 +7,8 @@ Step 3: Sample identity QC.
   2. Genetic sex: chrX/chrY depth from the BAM index and the chrX het/haploid pattern of the VCF, each
      against the sex in config/samples.tsv.
 Writes results/reports/<label>/sample_identity_qc.{md,json} and results/qc/<label>/bam.idxstats.tsv.
-Exits 1 on FAIL, so run_sample.sh can stop the BAM steps; Step 10 refuses to run without a MATCH.
+A crash in the BAM check itself is recorded as FAIL (bam_check.status ERROR), never left as the
+previous run's result. Exits 1 on FAIL, so run_sample.sh can stop the BAM steps; Step 10 refuses to run without a MATCH.
 """
 
 from __future__ import annotations
@@ -115,49 +116,56 @@ def main() -> None:
             bam_check = {"status": "NOT_CHECKED", "reason": reason}
         print(f"[{label}] BAM not checked: {reason}.")
     else:
-        fp = alignment_fingerprint(bam)
-        vcf_mtime = int(vcf.stat().st_mtime)
-        with open_alignment(bam, Path(args.reference)) as af:
-            has_chr = "chr1" in set(af.references[:30])
-            rg_samples = sorted({rg.get("SM", "") for rg in af.header.to_dict().get("RG", []) if rg.get("SM")})
-        # a .crai has no per-contig counts (pysam returns zeros for a CRAM), so CRAMs go through samtools idxstats
-        stats = index_stats(bam)
-        with open(qc_dir / "bam.idxstats.tsv", "w", encoding="utf-8", newline="\n") as fh:
-            for contig, length, mapped in stats:
-                fh.write(f"{contig}\t{length}\t{mapped}\t0\n")
-        ratios = coverage_ratios(stats)
-        bam_sex = sex_from_coverage(ratios["x_ratio"], ratios["y_ratio"])
-        sex_check["bam"] = {**ratios, "inferred": bam_sex, "status": sex_status(declared, bam_sex)}
+        # A crash in this sample's own check must not leave the previous run's QC file (possibly a PASS) in
+        # place: record FAIL with bam_check.status ERROR and exit 1, so the BAM steps stay blocked.
+        try:
+            fp = alignment_fingerprint(bam)
+            vcf_mtime = int(vcf.stat().st_mtime)
+            with open_alignment(bam, Path(args.reference)) as af:
+                has_chr = "chr1" in set(af.references[:30])
+                rg_samples = sorted({rg.get("SM", "") for rg in af.header.to_dict().get("RG", []) if rg.get("SM")})
+            # a .crai has no per-contig counts (pysam returns zeros for a CRAM), so CRAMs go through samtools idxstats
+            stats = index_stats(bam)
+            with open(qc_dir / "bam.idxstats.tsv", "w", encoding="utf-8", newline="\n") as fh:
+                for contig, length, mapped in stats:
+                    fh.write(f"{contig}\t{length}\t{mapped}\t0\n")
+            ratios = coverage_ratios(stats)
+            bam_sex = sex_from_coverage(ratios["x_ratio"], ratios["y_ratio"])
+            sex_check["bam"] = {**ratios, "inferred": bam_sex, "status": sex_status(declared, bam_sex)}
 
-        prev_bam = previous.get("bam_check") or {}
-        same = all(prev_bam.get(k) == v for k, v in fp.items()) and prev_bam.get("vcf_mtime") == vcf_mtime
-        if same and not args.force and prev_bam.get("status") in ("MATCH", "MISMATCH", "INCONCLUSIVE"):
-            bam_check = {**prev_bam, "carried_over": False}
-            bam_check.pop("reason", None)  # left by a run that carried the check over while the BAM was unreadable
-            print(f"[{label}] Alignment and VCF unchanged since {previous.get('run_date')}: reusing BAM check ({prev_bam['status']}).")
-        else:
-            print(f"[{label}] Re-genotyping the VCF's SNVs from {bam.name} (bcftools mpileup/call)...")
-            res = check_bam_against(bam, vcf, Path(args.reference), work, has_chr, bcftools)
-            bam_check = {**fp, "vcf_mtime": vcf_mtime, **res, "carried_over": False}
-            if res["status"] != "MATCH":
-                others = []
-                for other in samples:
-                    if other == label or not variants_vcf(other).exists():
-                        continue
-                    print(f"[{label}] Trying the BAM against {other}'s VCF...")
-                    # The swap search only names the other sample; an error in it must not lose this sample's
-                    # verdict (a crash here would leave the previous run's QC file, possibly a PASS, in place)
-                    try:
-                        o = check_bam_against(bam, variants_vcf(other), Path(args.reference), work / other, has_chr, bcftools)
-                    except (OSError, RuntimeError, ValueError) as exc:
-                        print(f"[{label}] Could not check the BAM against {other}'s VCF: {exc}", file=sys.stderr)
-                        first = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
-                        o = {"status": "NOT_CHECKED", "error": first[:200]}
-                    others.append({"label": other, **o})
-                bam_check["other_samples"] = others
-        sid = samples[label].get("sample_id", "")
-        bam_check["read_group_samples"] = rg_samples
-        bam_check["read_group_matches"] = bool(sid) and sid in rg_samples
+            prev_bam = previous.get("bam_check") or {}
+            same = all(prev_bam.get(k) == v for k, v in fp.items()) and prev_bam.get("vcf_mtime") == vcf_mtime
+            if same and not args.force and prev_bam.get("status") in ("MATCH", "MISMATCH", "INCONCLUSIVE"):
+                bam_check = {**prev_bam, "carried_over": False}
+                bam_check.pop("reason", None)  # left by a run that carried the check over while the BAM was unreadable
+                print(f"[{label}] Alignment and VCF unchanged since {previous.get('run_date')}: reusing BAM check ({prev_bam['status']}).")
+            else:
+                print(f"[{label}] Re-genotyping the VCF's SNVs from {bam.name} (bcftools mpileup/call)...")
+                res = check_bam_against(bam, vcf, Path(args.reference), work, has_chr, bcftools)
+                bam_check = {**fp, "vcf_mtime": vcf_mtime, **res, "carried_over": False}
+                if res["status"] != "MATCH":
+                    others = []
+                    for other in samples:
+                        if other == label or not variants_vcf(other).exists():
+                            continue
+                        print(f"[{label}] Trying the BAM against {other}'s VCF...")
+                        # The swap search only names the other sample; an error in it must not lose this sample's
+                        # verdict (a crash here would leave the previous run's QC file, possibly a PASS, in place)
+                        try:
+                            o = check_bam_against(bam, variants_vcf(other), Path(args.reference), work / other, has_chr, bcftools)
+                        except (OSError, RuntimeError, ValueError) as exc:
+                            print(f"[{label}] Could not check the BAM against {other}'s VCF: {exc}", file=sys.stderr)
+                            first = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+                            o = {"status": "NOT_CHECKED", "error": first[:200]}
+                        others.append({"label": other, **o})
+                    bam_check["other_samples"] = others
+            sid = samples[label].get("sample_id", "")
+            bam_check["read_group_samples"] = rg_samples
+            bam_check["read_group_matches"] = bool(sid) and sid in rg_samples
+        except Exception as exc:  # noqa: BLE001 - any failure of the check itself means "not verified"
+            first = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+            print(f"[{label}] The BAM identity check itself failed: {exc}", file=sys.stderr)
+            bam_check = {"status": "ERROR", "alignment": bam.name, "error": first[:200], "carried_over": False}
 
     statuses = [sex_check[k]["status"] for k in ("bam", "vcf") if k in sex_check]
     status = overall_status(bam_check["status"], statuses)
@@ -165,6 +173,8 @@ def main() -> None:
     parts = []
     if bam_check["status"] == "NOT_CHECKED":
         parts.append("BAM not checked")
+    elif bam_check["status"] == "ERROR":
+        parts.append("the BAM check failed with an error, so the BAM is not verified")
     else:
         parts.append(f"BAM {'matches' if bam_check['status'] == 'MATCH' else 'DOES NOT match' if bam_check['status'] == 'MISMATCH' else 'is inconclusive against'} the VCF")
         swapped = [o["label"] for o in bam_check.get("other_samples") or [] if o["status"] == "MATCH"]
