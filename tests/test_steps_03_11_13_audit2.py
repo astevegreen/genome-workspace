@@ -1,8 +1,6 @@
 """Second audit pass over Steps 3, 11 and 13 and the lib helpers they call.
 
-Synthetic data only: fabricated repos in tmp_path, faked bcftools / BAM reader, made-up sample labels. The strict
-xfail test pins behaviour whose fix changes what a report says or which results reach the reports; it is left for
-the owner to decide.
+Synthetic data only: fabricated repos in tmp_path, faked bcftools / BAM reader, made-up sample labels.
 """
 
 from __future__ import annotations
@@ -180,14 +178,35 @@ def test_step3_reused_check_drops_the_reason_from_an_unreadable_run(s3, monkeypa
     assert s3["checks"] == ["sampleA"]  # the check itself ran once and was reused
 
 
-@pytest.mark.xfail(strict=True, reason="gating: a crash in the sample's own BAM check leaves the previous run's QC "
-                                       "file (here a PASS) in place, so Steps 7, 11 and 13 still use BAM results; "
-                                       "owner decides what a crashed check should record")
-def test_step3_crash_in_own_bam_check_does_not_leave_a_stale_pass(s3, monkeypatch):
+def test_step3_crash_in_own_bam_check_does_not_leave_a_stale_pass(s3, monkeypatch, capsys):
     _touch(s3["bam"])
     assert _run(monkeypatch, step3, "--sample", "sampleA") == 0
     assert _qc(s3)["status"] == "PASS"
     s3["raise_for"] = {"sampleA"}
-    with contextlib.suppress(Exception):
-        _run(monkeypatch, step3, "--sample", "sampleA", "--force")
-    assert _qc(s3)["status"] != "PASS"
+    assert _run(monkeypatch, step3, "--sample", "sampleA", "--force") == 1
+    qc = _qc(s3)
+    assert qc["status"] == "FAIL"
+    assert qc["bam_check"]["status"] == "ERROR"
+    assert qc["bam_check"]["error"] == "bcftools mpileup/call failed: synthetic failure"
+    assert "the BAM check failed with an error" in qc["summary"]
+    md = (s3["rep"] / "sample_identity_qc.md").read_text(encoding="utf-8")
+    assert "| BAM vs VCF genotypes | **ERROR** | check failed: bcftools mpileup/call failed" in md
+    assert identity.bam_results_usable(s3["rep"]) is False
+    assert "SAMPLE IDENTITY QC FAILED" in capsys.readouterr().err
+    # the next run re-checks rather than reusing the ERROR
+    s3["raise_for"] = set()
+    assert _run(monkeypatch, step3, "--sample", "sampleA") == 0
+    assert _qc(s3)["bam_check"]["status"] == "MATCH"
+
+
+def test_step3_crash_while_reading_the_alignment_records_fail(s3, monkeypatch):
+    _touch(s3["bam"])
+    assert _run(monkeypatch, step3, "--sample", "sampleA") == 0
+
+    def broken_stats(bam):
+        raise RuntimeError("samtools idxstats failed on sampleA.bam: synthetic")
+
+    monkeypatch.setattr(step3, "index_stats", broken_stats)
+    assert _run(monkeypatch, step3, "--sample", "sampleA") == 1
+    qc = _qc(s3)
+    assert qc["status"] == "FAIL" and qc["bam_check"]["status"] == "ERROR"

@@ -87,9 +87,16 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
     says or which steps run. Items marked (xfail) are pinned by a strict `xfail` test, so a fix flips that test to a
     pass. Recommendations come first in each item, most important first within each group.
     - **Classification and calls**
-      - `lib/genomics.py` `is_strong_conflicting`: the regex wants `Pathogenic_(2)`, but ClinVar's CLNSIGCONF writes
-        `Pathogenic(2)`, so the couple screen probably never sees a strong conflicting variant. (xfail) Recommend:
-        check one record in the reference ClinVar VCF, then accept an optional underscore.
+      - [x] `lib/genomics.py` `is_strong_conflicting`: the regex wants `Pathogenic_(2)`, but ClinVar's CLNSIGCONF
+        writes `Pathogenic(2)`, so the couple screen probably never sees a strong conflicting variant. (xfail)
+        Recommend: check one record in the reference ClinVar VCF, then accept an optional underscore.
+        **Decided** (Owner, 1 Dec: "I approve all the recommendations from the decisions for owner.")
+        Done: the check showed the audit was wrong. The local ClinVar GRCh38 VCF (2026-11-22 release) writes every
+        CLNSIGCONF entry with the underscore (`Pathogenic_(N)`, `|`-separated), so the old regex already counted
+        real records. The underscore is now optional anyway, and the pin is a plain test.
+      - Found while checking: CLNSIGCONF also has `Pathogenic,_low_penetrance_(N)` and
+        `Likely_pathogenic,_low_penetrance_(N)` (31 entries in that release), which `is_strong_conflicting` does not
+        count as P/LP support. Recommend: leave them out (low penetrance is weaker evidence); owner decides.
       - `lib/pgx.py`: a reference call below 10x or not PASS (`REF_LOW_DP`) counts as confirmed reference for every
         gene except G6PD, while the Indeterminate text says the locus lacked PASS >=10x coverage. (xfail) Recommend:
         treat it as no call, keeping G6PD's male >=6x exception.
@@ -167,6 +174,7 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
     - **Steps 7 and 8 (#36)**
       - The couple plain summary labels a gene "Cleared" from 0 rare variants and 0 SVs, even when the partner's
         >=10x PASS coverage is low. (xfail) Recommend: "not cleared: low coverage" below a cutoff the owner picks.
+        Still open after the 1 Dec approval: it waits for the owner to pick the cutoff.
       - With BAM results for one partner only, the summary says the BAM callers ran "on both", and the shared-SV note
         says all have been audited. (xfail) Recommend: name the partner whose BAM was checked.
       - Sex QC with no non-PAR chrX calls infers `M`. (xfail) Recommend: `UNKNOWN`.
@@ -198,9 +206,11 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
 14. [ ] **Owner decisions from the second audit pass of Steps 03, 10, 11 and 13 (1 Dec), PRs #38-#40.** Same rules
     as item 12.
     - **Steps 3 and 11 (#38)**
-      - If the sample's own BAM check crashes (a bcftools error, a missing `.bai`, an unreadable reference), Step 3
-        writes nothing, so the previous `sample_identity_qc.json`, possibly a PASS, stays and Steps 7, 11 and 13 keep
-        using BAM results. (xfail) Recommend: catch the error, write FAIL with `bam_check.status: ERROR`, exit 1.
+      - [x] If the sample's own BAM check crashes (a bcftools error, a missing `.bai`, an unreadable reference),
+        Step 3 writes nothing, so the previous `sample_identity_qc.json`, possibly a PASS, stays and Steps 7, 11 and
+        13 keep using BAM results. (xfail) Recommend: catch the error, write FAIL with `bam_check.status: ERROR`,
+        exit 1. **Decided** (Owner, 1 Dec: "I approve all the recommendations from the decisions for owner.")
+        Done as recommended; the next run re-checks instead of reusing the error.
       - After an identity QC failure, Step 11's UGT1A1 note reads "no BAM TA-repeat count (Step 10 not run)" even
         when Step 10 ran. Recommend: "BAM results withheld: sample identity QC failed".
     - **Step 10 (#39)**
@@ -210,8 +220,10 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       - Phasing crashes on a contig the alignment lacks (for example `chrM` against a BAM that names it `MT`).
         (xfail) Recommend: keep the row with a verdict such as `CONTIG_NOT_IN_ALIGNMENT` (owner picks the wording),
         and map `M`/`MT` to the alignment's name.
-      - Step 10 now deletes the temporary `t1k/t1k_input.bam` it extracts from a CRAM once T1K has run (it holds
-        every unmapped read and is rebuilt on each T1K run). Owner: say if it should be kept for inspection.
+      - [x] Step 10 now deletes the temporary `t1k/t1k_input.bam` it extracts from a CRAM once T1K has run (it
+        holds every unmapped read and is rebuilt on each T1K run). Owner: say if it should be kept for inspection.
+        **Decided** (Owner, 1 Dec: "I approve all the recommendations from the decisions for owner.")
+        Keep deleting it; no change.
     - **Merged as technical fixes that can change output (for the owner's review):**
       - Step 3 no longer counts an indel record at a check site as a genotype mismatch, which can slightly lower the
         BAM-vs-VCF discordance (#38).

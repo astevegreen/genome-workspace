@@ -495,13 +495,14 @@ def test_constants_are_internally_consistent() -> None:
 # =========================================================================== pinned: wait on the owner
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "ClinVar's VCF writes CLNSIGCONF as 'Pathogenic(2)|Uncertain_significance(1)' (no underscore before the "
-    "count); the regex expects 'Pathogenic_(2)', so is_strong_conflicting is False for real records. Fixing it "
-    "changes which conflicting variants the couple report treats as strong: owner decision."
-))
 def test_is_strong_conflicting_reads_clinvar_vcf_format() -> None:
+    # ClinVar's GRCh38 VCF (2026-11-22 release) writes an underscore before each count, '|'-separated; the
+    # counts here are synthetic. The underscore is optional, so the form without it counts the same.
+    assert is_strong_conflicting({"clnsigconf": "Pathogenic_(2)|Uncertain_significance_(1)"}) is True
     assert is_strong_conflicting({"clnsigconf": "Pathogenic(2)|Uncertain_significance(1)"}) is True
+    assert is_strong_conflicting({"clnsigconf": "Likely_pathogenic(1)|Pathogenic_(1)|Likely_benign(1)"}) is True
+    assert is_strong_conflicting({"clnsigconf": "Pathogenic_(2)|Benign(1)|Likely_benign_(2)"}) is False
+    assert is_strong_conflicting({"clnsigconf": "Likely_pathogenic_(1)|Uncertain_significance_(4)"}) is False
 
 
 @pytest.mark.xfail(strict=True, reason=(

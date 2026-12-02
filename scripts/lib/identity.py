@@ -249,7 +249,7 @@ def sex_status(declared: str, inferred: str | None) -> str:
 
 def overall_status(bam_status: str, sex_statuses: list[str]) -> str:
     """FAIL stops the BAM steps; WARN is reported but does not."""
-    if bam_status in ("MISMATCH", "INCONCLUSIVE") or "MISMATCH" in sex_statuses:
+    if bam_status in ("MISMATCH", "INCONCLUSIVE", "ERROR") or "MISMATCH" in sex_statuses:
         return "FAIL"
     if "UNCLEAR" in sex_statuses:
         return "WARN"
@@ -338,6 +338,8 @@ def render_identity_report(label: str, qc: dict[str, Any]) -> str:
     ]
     if bam.get("status") == "NOT_CHECKED":
         md.append(f"| BAM vs VCF genotypes | NOT CHECKED | {bam.get('reason', 'no BAM')} |")
+    elif bam.get("status") == "ERROR":
+        md.append(f"| BAM vs VCF genotypes | **ERROR** | check failed: {str(bam.get('error', '')).replace('|', '/')} |")
     else:
         carried = " (carried over: the BAM was not readable this run)" if bam.get("carried_over") else ""
         md.append(
