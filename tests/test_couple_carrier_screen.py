@@ -556,7 +556,7 @@ def test_main_from_existing_json_rerenders_with_bam(tmp_path: Path, monkeypatch:
     report = (out / "couple_carrier_screening_report.md").read_text(encoding="utf-8")
     assert "| **Samplea** | M | M | PASS | 1,000 | 2,000 | 0.333 | 5 |" in report
     assert ("| **GENESV** | DEL 1,500bp (0/1) | DEL 1,500bp (0/1) | "
-            "Samplea: `DEL ratio=0.98 (NOT_SUPPORTED)` / Sampleb: `-` | BAM audited: verify-note |") in report
+            "Samplea: `DEL ratio=0.98 (NOT_SUPPORTED)` / Sampleb: `-` | BAM audited (Samplea only): verify-note |") in report
     assert "| **KANSL1** | DEL 1,500bp (0/1) | DUP 2,500bp (CN=3) |" in report
     assert "Known polymorphic/complex locus: poly-note" in report
     assert "`X:1,000-5,000` (4,000 bp, GT=`CN=1`, BC=1;RC=2) — CDS genes: **GENEX**" in report
@@ -569,5 +569,5 @@ def test_main_from_existing_json_rerenders_with_bam(tmp_path: Path, monkeypatch:
     assert "## 9. Remaining Reproductive Blind-Spot Checklist" in report
 
     plain = (out / "plain_language_summary.md").read_text(encoding="utf-8")
-    assert "all have now been audited for read-level depth/breakpoint support" in plain
+    assert "only Samplea's calls have been audited for read-level depth/breakpoint support" in plain
     assert "**1** X-linked exonic SV(s)" in plain

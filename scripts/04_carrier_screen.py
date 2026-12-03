@@ -42,19 +42,27 @@ REFERENCE_DIR = REPO_ROOT / "data" / "reference"
 _CATEGORY_PRIORITY = {"PLP": 3, "CONFLICTING_PLP": 2, "RISK_OR_DRUG": 1}
 
 
-def evaluate_personal_call(rec: pysam.VariantRecord) -> dict[str, Any]:
-    """Compute zygosity, depth/GQ/allele-balance metrics, and transparent QC tier."""
+def evaluate_personal_call(rec: pysam.VariantRecord, alt_idx: int | None = None) -> dict[str, Any]:
+    """Compute zygosity, depth/GQ/allele-balance metrics, and transparent QC tier.
+
+    `alt_idx` is the GT index of the ALT being scored; by default the first ALT the sample carries. A call with two
+    different ALTs (1/2 at an unsplit site) is HET for each of them, with a note in `qc_notes`.
+    """
     sample = next(iter(rec.samples.values()))
     gt = sample.get("GT")
     gt_str = "/".join("." if a is None else str(a) for a in gt) if gt else "./."
     non_ref_count = sum(1 for a in (gt or ()) if a is not None and a > 0)
     ploidy = len(gt) if gt else 0
+    called_alts = sorted({a for a in (gt or ()) if a is not None and a > 0})
+    if alt_idx is None:
+        alt_idx = called_alts[0] if called_alts else 1
+    two_alts = ploidy == 2 and len(called_alts) == 2
 
     if ploidy == 1 and non_ref_count == 1:
         zygosity = "HEMI_ALT"
-    elif ploidy == 2 and non_ref_count == 2:
+    elif ploidy == 2 and non_ref_count == 2 and not two_alts:
         zygosity = "HOM_ALT"
-    elif ploidy == 2 and non_ref_count == 1:
+    elif two_alts or (ploidy == 2 and non_ref_count == 1):
         zygosity = "HET"
     else:
         zygosity = f"OTHER({gt_str})"
@@ -66,10 +74,13 @@ def evaluate_personal_call(rec: pysam.VariantRecord) -> dict[str, Any]:
     gq = sample.get("GQ")
     ad = sample.get("AD")
     ad_ref = ad[0] if ad and len(ad) >= 1 else None
-    ad_alt = ad[1] if ad and len(ad) >= 2 else None
+    ad_alt = ad[alt_idx] if ad and len(ad) > alt_idx else None
     ab = None
-    if ad_ref is not None and ad_alt is not None and (ad_ref + ad_alt) > 0:
-        ab = round(ad_alt / (ad_ref + ad_alt), 3)
+    if ad_ref is not None and ad_alt is not None:
+        # With two ALTs called, the other ALT's reads belong in the denominator, or each would look homozygous
+        other = sum(ad[a] or 0 for a in called_alts if a != alt_idx and a < len(ad)) if two_alts else 0
+        if ad_ref + ad_alt + other > 0:
+            ab = round(ad_alt / (ad_ref + ad_alt + other), 3)
     mq = rec.info.get("MQ")
 
     reasons: list[str] = []
@@ -93,6 +104,7 @@ def evaluate_personal_call(rec: pysam.VariantRecord) -> dict[str, Any]:
     else:
         qc_tier = "HIGH"
 
+    notes = reasons + ([f"two different ALTs at this site (GT={gt_str})"] if two_alts else [])
     return {
         "gt": gt_str,
         "zygosity": zygosity,
@@ -105,7 +117,7 @@ def evaluate_personal_call(rec: pysam.VariantRecord) -> dict[str, Any]:
         "ab": ab,
         "mq": mq,
         "qc_tier": qc_tier,
-        "qc_notes": "; ".join(reasons) if reasons else "OK",
+        "qc_notes": "; ".join(notes) if notes else "OK",
     }
 
 
@@ -258,7 +270,7 @@ def screen_snp_indels(
                 )
                 scan_vcf = tmp_path
                 personal_stats["total_variant_records"] = total_records
-                personal_stats["non_ref_calls"] = total_records
+                # No non_ref_calls here: the pre-filter never reads the records outside the targets
                 used_prefilter = True
             except Exception as exc:
                 # The full scan gives the same hits, only slower; say why the fast path was skipped
@@ -294,7 +306,7 @@ def screen_snp_indels(
                     if clin is None:
                         continue
 
-                    qc = evaluate_personal_call(rec)
+                    qc = evaluate_personal_call(rec, idx)
                     primary_gene, moi, gencc_diseases = resolve_gene_moi(
                         clin["genes"], gencc_moi, rec.chrom
                     )

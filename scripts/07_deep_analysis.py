@@ -265,6 +265,15 @@ def run_gvcf_coverage_audit(
     return rows
 
 
+def _is_reference_record(rec: pysam.VariantRecord, sample: Any) -> bool:
+    """True for a gVCF reference block, or a site genotyped 0/0. A record that calls another ALT is neither."""
+    gt = sample.get("GT") or ()
+    real_alts = [a for a in rec.alts or () if not a.startswith("<") and a not in (".", "*")]
+    if real_alts:
+        return bool(gt) and all(a == 0 for a in gt)
+    return not any(a for a in gt)
+
+
 def run_targeted_marker_genotyping(
     gvcf_path: Path,
     norm_vcf_path: Path,
@@ -274,6 +283,9 @@ def run_targeted_marker_genotyping(
     apoe_gts: dict[str, str] = {}
 
     with pysam.VariantFile(str(norm_vcf_path)) as nvf, pysam.VariantFile(str(gvcf_path)) as gvf:
+        # A tabix index lists only contigs that carry records; fetch() raises on any other contig. No calls on a
+        # contig (often MT) still leaves the gVCF to say whether the site was covered.
+        var_contigs = set(nvf.index.keys()) if nvf.index is not None else None
         for category, gene, rsid, chrom, pos, ref, alt, desc in TARGETED_MARKERS:
             gt_str = "0/0 (REF)"
             dp = None
@@ -283,12 +295,12 @@ def run_targeted_marker_genotyping(
             status = "REF_CONFIRMED"
 
             found_var = False
+            no_calls = var_contigs is not None and chrom not in var_contigs
+            var_recs = [] if no_calls else list(nvf.fetch(chrom, pos - 1, pos + len(ref)))
             try:
-                var_recs = list(nvf.fetch(chrom, pos - 1, pos + len(ref)))
                 gvcf_recs = list(gvf.fetch(chrom, pos - 1, pos))
             except ValueError:
-                # Contig absent from this VCF (e.g. no MT calls): record as not covered
-                var_recs, gvcf_recs = [], []
+                gvcf_recs = []  # contig absent from the gVCF: not covered
             for rec in var_recs:
                 if rec.pos == pos and rec.ref == ref and rec.alts and alt in rec.alts:
                     sample = next(iter(rec.samples.values()))
@@ -321,6 +333,8 @@ def run_targeted_marker_genotyping(
                     r_end = rec.stop or rec.info.get("END") or rec.pos
                     if r_start <= pos <= r_end:
                         sample = next(iter(rec.samples.values()))
+                        if not _is_reference_record(rec, sample):
+                            continue
                         d = record_effective_min_dp(rec, sample)
                         is_pass = record_is_pass(rec)
                         if is_pass and (best_pass_dp is None or d > best_pass_dp):

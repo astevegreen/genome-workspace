@@ -170,12 +170,6 @@ def test_step7_coverage_audit_gene_on_contig_missing_from_gvcf_header(tmp_path: 
     assert next(r for r in rows if r["gene"] == "BRCA1")["pct_ge_10x"] == 100.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Reporting question left to the owner: when the sample carries a different ALT at a marker "
-    "site (or a deletion spans it), the variant record in the gVCF is read as reference coverage, so the "
-    "marker shows REF_CONFIRMED / 0/0 (REF).",
-)
 def test_step7_marker_site_with_a_different_alt_is_not_ref_confirmed(tmp_path: Path) -> None:
     _, _, _, chrom, pos, ref, alt, _ = _marker("rs7412")
     other = next(b for b in "ACGT" if b not in (ref, alt))
@@ -325,22 +319,57 @@ def test_step8_partner_gene_with_poor_coverage_is_not_cleared() -> None:
     assert "**Cleared**" not in md
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Wording left to the owner: with BAM results for only one partner, the plain summary still "
-    "says the BAM callers ran on both alignments.",
-)
 def test_step8_plain_summary_with_one_partner_bam_does_not_say_both() -> None:
     md = _summary(male_bam={"smn": {"status": "OK", "smn1_cn": 2, "smn2_cn": 2, "is_carrier": False,
                                      "interpretation": "typical"}}, fem_bam=None)
     assert "run on both" not in md
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QC wording left to the owner: with no non-PAR chrX calls at all, sex QC infers 'M' "
-    "(het ratio 0.0) instead of reporting that it could not tell.",
-)
 def test_step8_sex_qc_without_non_par_x_calls_is_not_inferred_male(tmp_path: Path) -> None:
     vcf = _write_vcf(tmp_path / "x.vcf.gz", ["X\t1000000\t.\tA\tG\t99\tPASS\t.\tGT\t0/1"])  # PAR1 only
     assert step8.check_sex_qc(vcf, "F")["inferred_sex"] != "M"
+
+
+@pytest.mark.parametrize(("alts", "gt", "expected"), [
+    (".", "0/0", True), ("<NON_REF>", "0/0", True), ("G", "0/0", True),
+    ("G", "0/1", False), ("G", "./.", False), ("G,T", "0/2", False),
+])
+def test_step7_only_reference_records_count_as_ref(tmp_path: Path, alts: str, gt: str, expected: bool) -> None:
+    vcf = _write_vcf(tmp_path / "r.vcf.gz", [f"1\t100\t.\tA\t{alts}\t.\tPASS\t.\tGT\t{gt}"])
+    with pysam.VariantFile(str(vcf)) as vf:
+        rec = next(iter(vf))
+        assert step7._is_reference_record(rec, rec.samples[0]) is expected
+
+
+def test_step8_sex_qc_without_any_x_contig_is_unknown(tmp_path: Path) -> None:
+    vcf = _write_vcf(tmp_path / "x.vcf.gz", ["1\t100\t.\tA\tG\t99\tPASS\t.\tGT\t0/1"])
+    qc = step8.check_sex_qc(vcf, "F")
+    assert (qc["inferred_sex"], qc["concordant"]) == ("UNKNOWN", None)
+
+
+def test_step8_plain_summary_names_the_partner_with_bam_results() -> None:
+    bam = {"smn": {"status": "OK", "smn1_cn": 2, "smn2_cn": 2, "is_carrier": False, "interpretation": "typical"}}
+    md = _summary(male_bam=None, fem_bam=bam)
+    assert "run on Sampleb's 30x WGS alignment only (no BAM results for Samplea)" in md
+    assert "only Sampleb's calls have been audited" in md
+    both = _summary(male_bam=bam, fem_bam=bam)
+    assert "run on both 30x WGS alignments" in both and "all have now been audited" in both
+
+
+def test_step8_carrier_gene_without_cds_entry_gets_a_not_checked_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_step8(tmp_path)
+    (tmp_path / "results/reports/sampleA/carrier_screen_enriched.json").write_text(json.dumps({"buckets": {
+        "carrier_ar_xl": [_hit("1-5000-A-G", "GENENOCDS", "1")],
+    }}), encoding="utf-8")
+    _patch_step8(monkeypatch, tmp_path, FakeApi())
+    step8.main()
+    couple = tmp_path / "results/reports/couple"
+    for name in ("couple_carrier_screening_report.md", "plain_language_summary.md"):
+        (row,) = [ln for ln in (couple / name).read_text(encoding="utf-8").splitlines() if "**GENENOCDS**" in ln]
+        assert "ot checked" in row and "no GENCODE CDS entry" in row and "Cleared" not in row
+    # The re-render from JSON prints the same row
+    _patch_step8(monkeypatch, tmp_path, None, "--from-existing-json")
+    step8.main()
+    assert "no GENCODE CDS entry" in (couple / "plain_language_summary.md").read_text(encoding="utf-8")
