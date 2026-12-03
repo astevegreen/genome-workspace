@@ -292,3 +292,28 @@ def test_extract_tracked_variants_keeps_carried_plp_and_vus_only(tmp_path):
     assert list(got) == ["1-1000-A-G"]  # LB not tracked, 1:3000 allele mismatch, 1:4000 not carried
     v = got["1-1000-A-G"]
     assert (v["class"], v["clinvar_id"], v["gene"], v["dp"], v["zygosity"]) == ("VUS", "900001", "GENEA", "30", "heterozygous")
+
+
+def test_removed_rows_say_when_the_result_was_withheld_this_run():
+    old = _snap("2026-01-01", "a", {}, card=[*CARD_OLD, {"gene": "HLA-A"}], hla=HLA_OLD, pc=[*PC_OLD, {"gene": "HLA-B"}])
+    new = _snap("2027-01-01", "b", {})
+
+    def notes() -> dict:
+        return {(r["section"], r["key"]): r["note"] for r in diff_snapshots(old, new)}
+
+    assert set(notes().values()) == {"removed"}
+    identity = "not available this run: sample identity QC failed"
+    new["meta"]["identity_qc"] = "FAIL"
+    n = notes()
+    assert n[("hla", "Synthetic trait")] == n[("medication_card", "HLA-A")] == n[("pharmcat", "HLA-B")] == identity
+    assert n[("medication_card", "GENEP")] == n[("pharmcat", "GENEP")] == "removed"  # not BAM results
+    new["meta"]["pharmcat_failed"] = True
+    assert notes()[("pharmcat", "GENEP")] == "not available this run: Step 11 failed"
+
+
+def test_report_says_when_the_run_failed(pair):
+    old, new = pair
+    assert "Pipeline run failed" not in render_changes_report("synthetic", old, new, [])
+    new["meta"]["run_failed"] = True
+    for prev in (old, None):
+        assert "Pipeline run failed" in render_changes_report("synthetic", prev, new, [])

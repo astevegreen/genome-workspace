@@ -208,9 +208,9 @@ def test_slco1b1_and_warfarin_branches() -> None:
     assert _profile()["VKORC1"]["tier"] == "NORMAL"
     assert _profile({"rs2108622": HOM})["CYP4F2"]["diplotype"] == "*3/*3"
     assert _profile()["CYP4F2"]["diplotype"] == "*1/*1"
-    # Optional markers without a call produce no entry
+    # A marker without a call keeps the gene on the card
     gone = _profile({"rs9923231": ("NOT_COVERED", "./."), "rs2108622": ("NOT_COVERED", "./.")})
-    assert "VKORC1" not in gone and "CYP4F2" not in gone
+    assert gone["VKORC1"]["tier"] == gone["CYP4F2"]["tier"] == "INCOMPLETE"
 
 
 def test_dpyd_tpmt_nudt15_branches() -> None:
@@ -242,7 +242,8 @@ def test_cyp3a5_cyp2b6_bche_branches() -> None:
     assert _profile({"rs1803274": HOM})["BCHE"]["tier"] == "MODERATE"
     k_only = _profile({"rs1803274": HET})["BCHE"]
     assert (k_only["diplotype"], k_only["tier"]) == ("Normal (K-var=1, A-var=0)", "NORMAL")
-    assert "BCHE" not in _profile({"rs1799807": ("NOT_COVERED", "./.")})
+    bche = _profile({"rs1799807": HOM, "rs1803274": ("REF_LOW_DP", "0/0 (REF)")})["BCHE"]
+    assert (bche["diplotype"], bche["tier"]) == ("Indeterminate: A-var(2) / K-var(no call)", "INCOMPLETE")
 
 
 def test_ugt1a1_vcf_path_with_undecided_ta_count() -> None:
@@ -251,7 +252,8 @@ def test_ugt1a1_vcf_path_with_undecided_ta_count() -> None:
     assert (u["diplotype"], u["tier"]) == ("*1/*6 (*28 unassessed)", "MODERATE")
     assert "too few spanning read pairs: TA6 x3 over 3 read pairs." in u["guidance"]
     assert _profile({"rs4148323": HOM})["UGT1A1"]["tier"] == "ACTIONABLE"
-    assert "UGT1A1" not in _profile({"rs4148323": ("NOT_COVERED", "./.")})
+    none = _profile({"rs4148323": ("NOT_COVERED", "./.")}, ugt1a1_ta=ta)["UGT1A1"]
+    assert none["tier"] == "INCOMPLETE" and "too few spanning read pairs" in none["guidance"]
 
 
 def test_cyp2d6_vcf_fallback_and_cyrius_source() -> None:
@@ -263,8 +265,19 @@ def test_cyp2d6_vcf_fallback_and_cyrius_source() -> None:
 
     resolved = _profile(cyrius_cyp2d6={"status": "OK", "genotype": "*1/*2", "filter": "PASS"})["CYP2D6"]
     assert resolved["source"] == "BAM_CYRIUS" and resolved["activity_score"] == 2.0
-    # Cyrius not run and *4 not genotyped: no CYP2D6 entry
-    assert "CYP2D6" not in _profile({"rs3892097": ("NOT_COVERED", "./.")})
+    gone = _profile({"rs3892097": ("NOT_COVERED", "./.")}, cyrius_cyp2d6=no_call)["CYP2D6"]
+    assert gone["phenotype"] == "Indeterminate" and "Total_CN_raw=2.1" in gone["guidance"]
+
+
+@pytest.mark.parametrize(("gene", "rsid"), [
+    ("VKORC1", "rs9923231"), ("CYP4F2", "rs2108622"), ("NUDT15", "rs116855232"), ("CYP3A5", "rs776746"),
+    ("CYP2B6", "rs3745274"), ("UGT1A1", "rs4148323"), ("BCHE", "rs1803274"), ("CYP2D6", "rs3892097"),
+])
+@pytest.mark.parametrize("marker", [("REF_LOW_DP", "0/0 (REF)"), ("DIFFERENT_ALT", "./.")])
+def test_gene_without_a_usable_marker_call_reads_indeterminate(gene: str, rsid: str, marker: tuple) -> None:
+    entry = _profile({rsid: marker})[gene]
+    assert (entry["phenotype"], entry["tier"]) == ("Indeterminate", "INCOMPLETE")
+    assert f"{rsid} ({marker[0]})" in entry["guidance"]
 
 
 def test_lowercase_cyrius_no_call_falls_back_to_vcf() -> None:

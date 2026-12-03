@@ -180,7 +180,23 @@ def test_step7_marker_site_with_a_different_alt_is_not_ref_confirmed(tmp_path: P
         f"{chrom}\t{pos}\t.\t{ref}\t{other}\t99\tPASS\t.\tGT:DP:GQ:AD\t0/1:30:99:15,15",
     ])
     rows, _ = step7.run_targeted_marker_genotyping(gvcf, norm)
-    assert next(r for r in rows if r["rsid"] == "rs7412")["status"] != "REF_CONFIRMED"
+    row = next(r for r in rows if r["rsid"] == "rs7412")
+    assert (row["status"], row["gt"]) == ("DIFFERENT_ALT", "./.")
+    assert next(r for r in rows if r["rsid"] == "rs429358")["status"] == "NOT_COVERED"  # no record at all
+
+
+def test_step7_low_depth_apoe_reference_is_no_call(tmp_path: Path) -> None:
+    def genotype(depth: int) -> str:
+        body = []
+        for rs in ("rs429358", "rs7412"):
+            _, _, _, chrom, pos, ref, _, _ = _marker(rs)
+            body.append(f"{chrom}\t{pos}\t.\t{ref}\t.\t.\tPASS\tEND={pos};MinDP={depth}\tGT:DP\t0/0:{depth}")
+        gvcf = _write_vcf(tmp_path / f"g{depth}.vcf.gz", sorted(body, key=lambda b: int(b.split("\t")[1])))
+        norm = _write_vcf(tmp_path / f"n{depth}.vcf.gz", ["1\t100\t.\tA\tG\t99\tPASS\t.\tGT\t0/1"])
+        return step7.run_targeted_marker_genotyping(gvcf, norm)[1]
+
+    assert genotype(5).startswith("Unresolved")
+    assert genotype(30).startswith("ε3/ε3")
 
 
 # ---------------------------------------------------------------------------
@@ -373,3 +389,29 @@ def test_step8_carrier_gene_without_cds_entry_gets_a_not_checked_row(
     _patch_step8(monkeypatch, tmp_path, None, "--from-existing-json")
     step8.main()
     assert "no GENCODE CDS entry" in (couple / "plain_language_summary.md").read_text(encoding="utf-8")
+
+
+def test_step8_low_depth_apoe_reference_is_no_call() -> None:
+    tm = _tm_merged().assign(status_sampleA="REF_LOW_DP", status_sampleB="REF_CONFIRMED")
+    md = _summary(tm_merged=tm)
+    assert "- **Samplea:** `Unresolved" in md and "- **Sampleb:** `ε3/ε3" in md
+
+
+def test_step8_partner_without_bam_still_needs_fmr1_and_smn1_tests() -> None:
+    bam = {"smn": {"status": "OK", "smn1_cn": 2, "smn2_cn": 2, "is_carrier": False, "interpretation": "typical"}}
+    note = "has no BAM results, so still needs the *FMR1* and *SMN1* tests."
+    assert _summary(male_bam=bam).count(f"**Sampleb** {note}") == 2
+    assert note not in _summary(male_bam=bam, fem_bam=bam)
+
+
+def test_step8_reports_name_a_failed_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _setup_step8(tmp_path)
+    out = tmp_path / "results" / "reports" / "couple"
+    # The second pass re-renders from the JSON without the flag and must keep the note
+    for extra in (("--run-failed", "sampleB"), ("--from-existing-json",)):
+        _patch_step8(monkeypatch, tmp_path, FakeApi(), *extra)
+        step8.main()
+        for name in ("couple_carrier_screening_report.md", "plain_language_summary.md"):
+            md = (out / name).read_text(encoding="utf-8")
+            assert "the latest run for Sampleb did not finish cleanly" in md
+    assert "Pipeline run failed" not in _summary()

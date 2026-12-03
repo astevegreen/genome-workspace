@@ -263,6 +263,9 @@ def test_annual_checkup_runs_everything_after_a_failed_sample_and_exits_1(annual
         "setup_references", "run_sample", "run_sample", "08_couple_carrier_screen",
         "13_annual_snapshot", "13_annual_snapshot", "12_render_pdfs",
     ]
+    assert [line.split(".py ")[1] for line in _log(annual) if ".py --" in line][:3] == [
+        "--male synth_a --female synth_b --run-failed synth_a", "--sample synth_a --run-failed", "--sample synth_b",
+    ]
     assert "  - synth_a\n" in proc.stderr and "  - synth_b" not in proc.stderr
     assert "  - couple screening (Step 8)" in proc.stderr
     assert "Annual checkup complete" not in proc.stdout

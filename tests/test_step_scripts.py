@@ -475,7 +475,8 @@ def test_step13_first_run_writes_snapshot_with_merged_inputs(s13, monkeypatch):
     snap = load_snapshot(s13["snaps"] / f"{TODAY}.json")
     assert snap["schema_version"] == SCHEMA_VERSION and snap["run_date"] == TODAY
     assert snap["meta"] == {"clinvar_date": "2026-11-01", "gencc_date": "2026-11-02", "acmg_sf_version": "v9",
-                            "pharmcat_version": "9.9.9", "git_commit": "abc1234", "identity_qc": "PASS"}
+                            "pharmcat_version": "9.9.9", "git_commit": "abc1234", "identity_qc": "PASS",
+                            "pharmcat_failed": False, "run_failed": False}
     v = snap["variants"]["1-1000-A-G"]
     assert (v["qc_tier"], v["artifact_flag"]) == ("HIGH", "OK")
     assert list(snap["lof_rescues"]) == ["1-5000-G-T"]

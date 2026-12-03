@@ -168,6 +168,8 @@ def main() -> None:
     parser.add_argument("--old", type=Path, help="Diff only: earlier snapshot JSON")
     parser.add_argument("--new", type=Path, help="Diff only: later snapshot JSON")
     parser.add_argument("--out-dir", type=Path, help="Diff only: where to write the report (default: the sample's reports)")
+    parser.add_argument("--run-failed", action="store_true",
+                        help="run_sample.sh failed for this sample: the report says its results may be from an earlier run")
     args = parser.parse_args()
     label = args.sample
     rep_dir = REPO_ROOT / "results" / "reports" / label
@@ -219,6 +221,9 @@ def main() -> None:
             "acmg_sf_version": refs.get("acmg_sf_version", ""),
             "pharmcat_version": pharmcat_version(rep_dir),
             "git_commit": git_commit(),
+            # Step 11 renames the old result to .stale before it starts and removes that once it succeeds
+            "pharmcat_failed": (rep_dir / "pharmcat_crosscheck.tsv.stale").exists(),
+            "run_failed": args.run_failed,
             "identity_qc": identity.get("status", "") if bam_usable else "FAIL",  # an unreadable QC file is a FAIL
         }
         new = build_snapshot(
@@ -231,6 +236,8 @@ def main() -> None:
         write_snapshot(snap_path, new)
         print(f"[{label}] Snapshot written: {snap_path} ({len(variants)} tracked variants)")
 
+    if args.run_failed:
+        new["meta"]["run_failed"] = True  # also when today's snapshot already existed
     prev_path = find_previous_snapshot(snap_dir, run_date)
     old = load_snapshot(prev_path) if prev_path else None
     rows = diff_snapshots(old, new, make_lookup(var_vcf, clinvar_vcf)) if old else []
