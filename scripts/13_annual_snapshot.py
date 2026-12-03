@@ -29,7 +29,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from lib.genomics import get_reference_metadata, parse_info_str
-from lib.identity import load_identity_qc
+from lib.identity import bam_results_usable, load_identity_qc
 from lib.snapshot import (
     build_snapshot,
     clinvar_class,
@@ -212,18 +212,20 @@ def main() -> None:
         lof = json.loads(enriched.read_text(encoding="utf-8")).get("novel_acmg_lof", []) if enriched.exists() else []
         refs = get_reference_metadata(ref_dir)
         identity = load_identity_qc(rep_dir) or {}
+        bam_usable = bam_results_usable(rep_dir)
         meta = {
             "clinvar_date": refs.get("clinvar_date", ""),
             "gencc_date": refs.get("gencc_date", ""),
             "acmg_sf_version": refs.get("acmg_sf_version", ""),
             "pharmcat_version": pharmcat_version(rep_dir),
             "git_commit": git_commit(),
-            "identity_qc": identity.get("status", ""),
+            "identity_qc": identity.get("status", "") if bam_usable else "FAIL",  # an unreadable QC file is a FAIL
         }
         new = build_snapshot(
             label, run_date, meta, variants, lof,
             card_rows=read_tsv(rep_dir / "pgx_medication_card.tsv"),
-            hla_rows=read_tsv(rep_dir / "hla_disease_associations.tsv"),
+            # Step 10 (BAM) results: kept out after an identity failure, as in Steps 7, 8 and 11
+            hla_rows=read_tsv(rep_dir / "hla_disease_associations.tsv") if bam_usable else [],
             pharmcat_rows=read_tsv(rep_dir / "pharmcat_crosscheck.tsv"),
         )
         write_snapshot(snap_path, new)

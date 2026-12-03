@@ -17,6 +17,7 @@ import argparse
 import csv
 import datetime
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -108,7 +109,13 @@ def main() -> None:
     if bam is None or not bam.exists():
         reason = "no BAM/CRAM in data/alignments" if bam is None else f"{bam.name} points to a missing file (drive not mounted?)"
         prev_bam = previous.get("bam_check") or {}
-        if bam is not None and prev_bam.get("status") not in (None, "NOT_CHECKED"):
+        # A MATCH holds only for the file it was made on, so it is not carried over to a link with another target.
+        # After a FAIL the check is always carried over: an unreadable file must not lift the block on the BAM results.
+        same_target = bam is not None and prev_bam.get("alignment_target") == os.path.realpath(bam)
+        if bam is not None and prev_bam.get("status") == "MATCH" and previous.get("status") != "FAIL" and not same_target:
+            reason += "; the previous check was on a different file"
+            bam_check = {"status": "NOT_CHECKED", "reason": reason}
+        elif bam is not None and prev_bam.get("status") not in (None, "NOT_CHECKED"):
             bam_check = {**prev_bam, "carried_over": True, "reason": reason}
             if (previous.get("sex_check") or {}).get("bam"):
                 sex_check["bam"] = previous["sex_check"]["bam"]

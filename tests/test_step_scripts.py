@@ -173,14 +173,33 @@ def test_step3_unclear_sex_warns_and_exits_0(s3, monkeypatch):
 def test_step3_carries_previous_check_over_when_alignment_link_is_dangling(s3, monkeypatch, tmp_path):
     bam = _touch(tmp_path / "data" / "alignments" / "sampleA" / "sampleA.bam")
     assert _run(monkeypatch, step3, "--sample", "sampleA") == 0
-    missing = bam.with_name("unmounted.bam")  # what a symlink to an unplugged drive looks like to the script
-    monkeypatch.setattr(step3, "find_alignment", lambda label: missing)
+    bam.unlink()  # what a symlink to an unplugged drive looks like to the script: same target, not there
+    monkeypatch.setattr(step3, "find_alignment", lambda label: bam)
     assert _run(monkeypatch, step3, "--sample", "sampleA") == 0
     qc = _qc(s3)
     assert qc["bam_check"]["status"] == "MATCH" and qc["bam_check"]["carried_over"] is True
     assert "drive not mounted" in qc["bam_check"]["reason"]
     assert qc["sex_check"]["bam"]["inferred"] == "M"  # BAM sex carried over too
     assert len(s3["checks"]) == 1
+
+
+def test_step3_does_not_carry_a_match_to_another_target(s3, monkeypatch, tmp_path):
+    bam = _touch(tmp_path / "data" / "alignments" / "sampleA" / "sampleA.bam")
+    assert _run(monkeypatch, step3, "--sample", "sampleA") == 0
+    monkeypatch.setattr(step3, "find_alignment", lambda label: bam.with_name("other.bam"))
+    assert _run(monkeypatch, step3, "--sample", "sampleA") == 0
+    qc = _qc(s3)
+    assert qc["bam_check"]["status"] == "NOT_CHECKED" and "different file" in qc["bam_check"]["reason"]
+    assert "bam" not in qc["sex_check"]
+
+
+def test_step3_keeps_a_failure_when_the_link_target_changes_but_is_missing(s3, monkeypatch, tmp_path):
+    bam = _touch(tmp_path / "data" / "alignments" / "sampleA" / "sampleA.bam")
+    s3["results"] = {"sampleA": "MISMATCH"}
+    assert _run(monkeypatch, step3, "--sample", "sampleA") == 1
+    monkeypatch.setattr(step3, "find_alignment", lambda label: bam.with_name("other.bam"))
+    assert _run(monkeypatch, step3, "--sample", "sampleA") == 1
+    assert _qc(s3)["status"] == "FAIL"
 
 
 def test_step3_find_alignment_prefers_bam_then_cram(tmp_path, monkeypatch):
@@ -292,6 +311,30 @@ def test_step11_pharmcat_failure_exits_1_on_stderr(s11, monkeypatch, capsys, ret
     err = capsys.readouterr().err
     assert "PharmCAT failed" in err and "real problem" in err and "bcf_hdr_check_sanity" not in err
     assert not (s11["rep"] / "pharmcat_crosscheck.md").exists()
+
+
+def test_step11_failure_sets_the_old_crosscheck_aside_and_success_clears_it(s11, monkeypatch):
+    for name in ("pharmcat_crosscheck.md", "pharmcat_crosscheck.tsv", "pharmcat_crosscheck.pdf"):
+        (s11["rep"] / name).write_text("old", encoding="utf-8")
+    _touch(s11["rep"] / "pharmcat" / "old.html")
+    s11["returncode"] = 1
+    for _ in range(2):  # a second failure keeps the set-aside copy
+        assert _run(monkeypatch, step11, "--sample", "sampleA") == 1
+        assert not any((s11["rep"] / f"pharmcat_crosscheck.{ext}").exists() for ext in ("md", "tsv", "pdf"))
+        assert (s11["rep"] / "pharmcat_crosscheck.tsv.stale").read_text(encoding="utf-8") == "old"
+        assert (s11["rep"] / "pharmcat.stale" / "old.html").exists() and not (s11["rep"] / "pharmcat").exists()
+    s11["returncode"] = 0
+    assert _run(monkeypatch, step11, "--sample", "sampleA") == 0
+    assert not list(s11["rep"].glob("*.stale")) and (s11["rep"] / "pharmcat_crosscheck.tsv").exists()
+
+
+def test_step11_ugt1a1_note_says_bam_results_were_withheld():
+    card = [{"gene": "UGT1A1", "diplotype": "No *6", "phenotype": "Partial", "tier": "PARTIAL"}]
+    pc = {"UGT1A1": {"Source Diplotype": "*1/*1", "Phenotype": "Normal Metabolizer"}}
+    (row,) = step11.compare_card_with_pharmcat(card, pc, {}, bam_withheld=True)
+    assert "BAM results withheld: sample identity QC failed" in row["note"]
+    (row,) = step11.compare_card_with_pharmcat(card, pc, {})
+    assert "Step 10 not run" in row["note"]
 
 
 def test_step11_find_pharmcat_ignores_uniallelic_positions(tmp_path, monkeypatch):
@@ -472,14 +515,18 @@ def test_step13_diffs_against_latest_earlier_snapshot(s13, monkeypatch):
     assert "2001-01-01" in (s13["rep"] / "changes_since_last_run.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.xfail(strict=True, reason="Step 13 snapshots hla_disease_associations.tsv (Step 10, BAM-derived) even "
-                   "when the identity QC failed; whether to keep it out is an owner decision")
 def test_step13_keeps_bam_hla_results_out_after_identity_failure(s13, monkeypatch):
     pd.DataFrame([{"trait": "Synthetic trait", "genotype": "X*01:01", "tier": "T", "result": "R"}]).to_csv(
         s13["rep"] / "hla_disease_associations.tsv", sep="\t", index=False)
     (s13["rep"] / "sample_identity_qc.json").write_text(json.dumps({"status": "FAIL"}), encoding="utf-8")
     assert _run(monkeypatch, step13, "--sample", "sampleA") == 0
     assert load_snapshot(s13["snaps"] / f"{TODAY}.json")["hla_associations"] == {}
+
+
+def test_step13_treats_an_unreadable_identity_file_as_a_failure(s13, monkeypatch):
+    (s13["rep"] / "sample_identity_qc.json").write_text("{not json", encoding="utf-8")
+    assert _run(monkeypatch, step13, "--sample", "sampleA") == 0
+    assert load_snapshot(s13["snaps"] / f"{TODAY}.json")["meta"]["identity_qc"] == "FAIL"
 
 
 def test_step13_pharmcat_version_reads_report_header(tmp_path):
