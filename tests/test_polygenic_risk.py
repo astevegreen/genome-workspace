@@ -126,14 +126,6 @@ def test_stream_pgs_filters_and_buckets_by_chromosome(tmp_path: Path) -> None:
     assert "X" not in buckets
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Known gap, left for the owner (changes scores): an indel other_allele with an empty "
-        "hm_inferOtherAllele leaves oth='' and the row is kept as an SNP with no other allele, so "
-        "orient_weight_to_alt can match it to any SNP at that position."
-    ),
-)
 def test_stream_pgs_skips_rows_whose_other_allele_is_an_indel(tmp_path: Path) -> None:
     score = _write_gz(tmp_path / "s.txt.gz", [
         "chr_name\tchr_position\teffect_allele\tother_allele\teffect_weight\thm_chr\thm_pos\thm_inferOtherAllele",
@@ -282,7 +274,7 @@ def test_estimate_superpopulation_absent_records_count_as_hom_ref(tmp_path: Path
 def test_estimate_superpopulation_empty_marker_table(tmp_path: Path) -> None:
     aims = _aim_table(tmp_path / "aims.tsv", [])
     res = prs.estimate_superpopulation(tmp_path / "unused.vcf.gz", aims)
-    assert res == {"inferred_superpop": "EUR", "n_markers": 0, "log_likelihoods": {}}
+    assert res == {"inferred_superpop": "EUR", "n_markers": 0, "log_likelihoods": {}, "fallback": True}
 
 
 # --------------------------------------------------------------------------- report rendering
@@ -520,7 +512,7 @@ def test_build_reference_distributions_with_fake_plink2(tmp_path: Path, monkeypa
     assert aims.loc[0, "EUR"] == pytest.approx(0.9)
     assert not list(prepared.glob("keep_*.txt"))
 
-    # A second run reuses everything already on disk and never decompresses the pvar again.
+    # A second run with the same inputs reuses everything already on disk and never decompresses the pvar again.
     def no_popen(*_a, **_k):
         raise AssertionError("pvar should not be re-streamed")
 
@@ -528,6 +520,63 @@ def test_build_reference_distributions_with_fake_plink2(tmp_path: Path, monkeypa
     n_calls = len(calls)
     prs.build_reference_distributions()
     assert len(calls) == n_calls
+
+    # Changed distributions only (or a file from before the hash was stored) are rebuilt without the pvar
+    dist_path = prs_dir / "ref_distributions.json"
+    dist_path.write_text(json.dumps({**dist, "build_hash": None}), encoding="utf-8")
+    prs.build_reference_distributions()
+    assert json.loads(dist_path.read_text(encoding="utf-8")) == dist
+
+    # A changed input rebuilds everything, the score table included
+    _write_gz(scores / "PGSB_hmPOS_GRCh38.txt.gz", [head, "b2\t2\t500\tC\tA\t0.75\t2\t500\t"])
+    monkeypatch.setattr(prs.subprocess, "Popen", _FakePopen)
+    prs.build_reference_distributions()
+    assert "2:500:A:C\tC\t0\t0.75" in (prepared / "combined_pgs_alt_scores.tsv").read_text(encoding="utf-8")
+    assert json.loads(dist_path.read_text(encoding="utf-8"))["build_hash"] != dist["build_hash"]
+
+
+def test_build_keeps_two_allele_pairs_at_one_position(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    prs_dir = _patch_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(prs, "PGS_PANEL", SYNTH_PANEL[:1])
+    kg, scores = prs_dir / "1000g_hg38", prs_dir / "scores"
+    kg.mkdir(parents=True)
+    scores.mkdir(parents=True)
+    for name in ("all_hg38.pgen", "all_hg38_noannot.pvar.zst"):
+        (kg / name).write_bytes(b"")
+    (kg / "hg38_corrected.psam").write_text("#IID\tSEX\tSuperPop\nS1\t1\tEUR\n", encoding="utf-8")
+    _write_gz(scores / "PGSA_hmPOS_GRCh38.txt.gz", [
+        "chr_name\tchr_position\teffect_allele\tother_allele\teffect_weight",
+        "1\t100\tC\tA\t1.0",   # A>C is not in the panel
+        "1\t100\tG\tA\t0.5",   # same position, other alleles: used to be dropped
+        "1\t100\tA\tG\t9.0",   # the same pair the other way round: a duplicate
+        "1\t100\tG\t\t7.0",    # no other allele: matches A>G too, but that score already has its weight
+    ])
+    monkeypatch.setattr(_FakePopen, "lines", ["1\t100\t.\tA\tG\n"])
+
+    def stop(*_a, **_k):
+        raise RuntimeError("stop after the score table")
+
+    monkeypatch.setattr(prs, "_find_plink2", lambda: "plink2")
+    monkeypatch.setattr(prs.subprocess, "Popen", _FakePopen)
+    monkeypatch.setattr(prs.subprocess, "run", stop)
+    (prs_dir / "ref_distributions.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="stop after"):
+        prs.build_reference_distributions()
+    prepared = prs_dir / "prepared"
+    assert (prepared / "combined_pgs_alt_scores.tsv").read_text(encoding="utf-8").splitlines()[1:] == ["1:100:A:G\tG\t0.5"]
+    assert json.loads((prepared / "build_meta.json").read_text(encoding="utf-8"))["matched_counts"] == [1]
+    # The old distributions don't outlive the table they were made from
+    assert not (prs_dir / "ref_distributions.json").exists()
+
+
+def test_ancestry_skips_markers_with_an_na_frequency_and_says_when_it_falls_back(tmp_path: Path) -> None:
+    eur = {"EUR": 0.1, "AFR": 0.9, "EAS": 0.1, "SAS": float("nan"), "AMR": 0.1}
+    aims = _aim_table(tmp_path / "aims.tsv", [("1", 100, "A", "G", eur)])
+    vcf = _write_vcf(tmp_path / "s.vcf.gz", [_vcf_line("1", 100, "A", "G", "1/1")], contigs=("1",))
+    res = prs.estimate_superpopulation(vcf, aims)
+    assert (res["inferred_superpop"], res["n_markers"], res["fallback"]) == ("EUR", 0, True)
+    md = prs.render_prs_report("s", {"run_date": "2026-01-01"}, res, [_row()])
+    assert md.count("ancestry was not estimated") == 2
 
 
 def test_build_reference_requires_1000g_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
