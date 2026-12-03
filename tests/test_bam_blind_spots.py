@@ -221,7 +221,8 @@ def test_expansion_hunter_parses_loci_and_flags(step10, eh_setup, monkeypatch) -
     assert by["ZZZ_UNCURATED"]["classification"] == "ASSESSED" and by["ZZZ_UNCURATED"]["normal_max"] is None
     assert by["DMPK"]["genotype"] == "./." and by["DMPK"]["classification"] == "NO_CALL"
     assert by["OTHER_ID"]["genotype"] == "3/4"  # no variant keyed by the locus: first one
-    assert {r["locus"] for r in res["flagged"]} == {"HTT", "DMPK"}
+    assert {r["locus"] for r in res["flagged"]} == {"HTT"} and res["n_flagged"] == 1
+    assert {r["locus"] for r in res["no_call"]} == {"DMPK"} and res["n_no_call"] == 1
     assert res["sex_used"] == "Male"
 
     # A second run with the same sex reuses the output and does not call the tool again
@@ -293,8 +294,6 @@ def test_expansion_hunter_exit_zero_without_output_is_an_error(step10, eh_setup,
     assert res["status"] == "ERROR" and "s.json" in res["error"]
 
 
-@pytest.mark.xfail(strict=True, reason="Audit finding for the owner: a NO_CALL locus is counted in n_flagged, "
-                   "which the report prints as 'outside normal range'.")
 def test_expansion_hunter_no_call_not_counted_outside_normal(step10, eh_setup, monkeypatch) -> None:
     bam, fasta, work = eh_setup
     raw = _eh_json({"DMPK": _eh_locus("DMPK", None, coverage=0)})
@@ -352,11 +351,20 @@ def test_parse_smn_results_json_fallback_for_silent_carrier_snp(step10, tmp_path
     assert step10.parse_smn_results(tsv, js)["g27134tg"] == "CN=1"
 
 
-@pytest.mark.xfail(strict=True, reason="Audit finding for the owner: with SMN1 CN=2 the interpretation says "
-                   "'silent 2+0 SNP negative' without reading g.27134T>G_CN, even when that column is 1.")
 def test_smn_interpretation_reads_silent_carrier_snp(step10, tmp_path: Path) -> None:
     res = step10.parse_smn_results(_smn_tsv(tmp_path / "s.tsv", "False", "False", "2", g27134="1"), tmp_path / "x.json")
     assert "SNP negative" not in res["interpretation"]
+
+
+def test_smn_silent_carrier_wording_by_copy_number(step10, tmp_path: Path) -> None:
+    def interp(smn1: str, snp: str) -> str:
+        tsv = _smn_tsv(tmp_path / "w.tsv", "False", "False", smn1, g27134=snp)
+        return step10.parse_smn_results(tsv, tmp_path / "x.json")["interpretation"]
+
+    assert "possible 2+0 silent carrier, confirm clinically" in interp("2", "1")
+    assert "silent 2+0 SNP negative" in interp("2", "0")
+    assert "SNP not reported" in interp("2", "None")  # not read, so never "negative"
+    assert interp("3", "1").startswith("NON_CARRIER_LOW_RISK") and "negative" not in interp("3", "1")
 
 
 def test_run_smn_caller_runs_tool_and_parses(step10, tmp_path: Path, monkeypatch) -> None:
@@ -560,14 +568,12 @@ def test_verify_exonic_svs_missing_or_empty_tsv(step10, tmp_path: Path) -> None:
     assert step10.verify_exonic_svs_in_bam(bam, header_only, True) == []
 
 
-@pytest.mark.xfail(strict=True, reason="Audit finding for the owner: with no reads in either flank the depth "
-                   "ratio defaults to 0.0, so a DEL is reported CONFIRMED_HOM_DEL on no evidence.")
 def test_sv_without_flank_coverage_is_not_confirmed(step10, tmp_path: Path) -> None:
     bam = _write_bam(tmp_path / "empty.bam", [("1", 100_000)], [{"name": "far", "start": 99_000, "seq": "A" * 50}])
     sv = tmp_path / "sv.tsv"
     sv.write_text(SV_HEADER + "cnv\t1\t40000\t42000\t2000\tDEL\t0/1\tGENEA\n", encoding="utf-8")
     (row,) = step10.verify_exonic_svs_in_bam(bam, sv, has_chr=False)
-    assert row["bam_verdict"] != "CONFIRMED_HOM_DEL"
+    assert row["bam_verdict"] == "NO_FLANK_COVERAGE" and row["depth_ratio"] is None
 
 
 def test_breakpoint_evidence_counts_clipped_and_discordant(step10, tmp_path: Path) -> None:
@@ -626,8 +632,6 @@ def test_pair_phasing_far_apart_sites(step10, tmp_path: Path) -> None:
     assert res["phase_verdict"] == "UNPHASED_EXCEEDS_INSERT_SIZE" and res["distance_bp"] == 1000
 
 
-@pytest.mark.xfail(strict=True, reason="Audit finding for the owner: phasing compares one base per site, so for "
-                   "a deletion (REF=AT, ALT=A) every read's anchor base counts as ALT and the verdict is wrong.")
 def test_pair_phasing_does_not_misread_indel_anchor(step10, tmp_path: Path) -> None:
     # Reads carry the reference at the deletion (no deletion in the CIGAR) and ALT at the SNV: trans evidence.
     reads = []

@@ -151,6 +151,14 @@ def bam_contig(raw_chrom: str, has_chr: bool) -> str:
     return f"chr{bare}" if has_chr else bare
 
 
+def alignment_contig(raw_chrom: str, has_chr: bool, refs: Any) -> str:
+    """bam_contig, but with the mitochondrion named as the alignment names it (M, MT, chrM or chrMT)."""
+    chrom = bam_contig(raw_chrom, has_chr)
+    if chrom not in refs and raw_chrom.removeprefix("chr") in ("M", "MT"):
+        return next((c for c in ("MT", "chrM", "M", "chrMT") if c in refs), chrom)
+    return chrom
+
+
 def _set_aside(*paths: Path) -> None:
     """Rename failed or unreadable caller outputs to <name>.failed.
 
@@ -264,6 +272,7 @@ def run_expansion_hunter(
 
     loci_rows: list[dict[str, Any]] = []
     flagged: list[dict[str, Any]] = []
+    no_call: list[dict[str, Any]] = []
     for locus_id, ldata in sorted(raw.get("LocusResults", {}).items()):
         variants = ldata.get("Variants", {})
         # Primary repeat variant (usually key == locus_id)
@@ -289,7 +298,9 @@ def run_expansion_hunter(
             "coverage": round(float(ldata.get("Coverage") or 0.0), 1),
         }
         loci_rows.append(row)
-        if cls not in ("NORMAL", "ASSESSED"):
+        if cls == "NO_CALL":
+            no_call.append(row)  # not assessed, so neither normal nor outside the normal range
+        elif cls not in ("NORMAL", "ASSESSED"):
             flagged.append(row)
 
     return {
@@ -300,6 +311,8 @@ def run_expansion_hunter(
         "n_flagged": len(flagged),
         "loci": loci_rows,
         "flagged": flagged,
+        "n_no_call": len(no_call),
+        "no_call": no_call,
         "fmr1": next((r for r in loci_rows if r["locus"] == "FMR1"), None),
         "output_json": str(out_json),
     }
@@ -336,12 +349,22 @@ def parse_smn_results(tsv_path: Path, json_path: Path) -> dict[str, Any]:
         g27134 = "Not reported"
 
     # Build plain-language clinical interpretation
+    try:
+        g27134_copies: int | None = int(float(str(g27134_cn)))
+    except ValueError:
+        g27134_copies = None  # not reported
     if is_sma.lower() == "true":
         interp = "AFFECTED_RANGE (SMN1 CN=0; clinical confirmation urgently required)"
     elif is_carrier.lower() == "true":
         interp = f"SMA_CARRIER (SMN1 CN={smn1_cn}; confirm clinically)"
+    elif str(smn1_cn) == "2" and is_carrier.lower() == "false" and g27134_copies:
+        interp = (f"POSSIBLE_SILENT_CARRIER (SMN1 CN={smn1_cn}, SMN2 CN={smn2_cn}, g.27134T>G CN={g27134_copies}; "
+                  "possible 2+0 silent carrier, confirm clinically)")
     elif str(smn1_cn) in ("2", "3", "4", "5") and is_carrier.lower() == "false":
-        interp = f"NON_CARRIER_LOW_RISK (SMN1 CN={smn1_cn}, SMN2 CN={smn2_cn}; silent 2+0 SNP negative; low residual risk)"
+        # "negative" only when the SNP was read and absent
+        snp = ("silent 2+0 SNP not reported" if g27134_copies is None
+               else "silent 2+0 SNP negative" if g27134_copies == 0 else f"g.27134T>G CN={g27134_copies}")
+        interp = f"NON_CARRIER_LOW_RISK (SMN1 CN={smn1_cn}, SMN2 CN={smn2_cn}; {snp}; low residual risk)"
     else:
         interp = f"INDETERMINATE (SMN1 CN={smn1_cn}, isCarrier={is_carrier}; confirm via clinical MLPA/qPCR)"
 
@@ -676,13 +699,15 @@ def _breakpoint_evidence(
 
 def classify_sv_bam_support(
     svtype: str,
-    depth_ratio: float,
+    depth_ratio: float | None,
     mapq_inside: float,
     clipped_total: int,
     discordant_total: int,
 ) -> str:
-    """Classify read-level BAM support for a short-read CNV/SV call."""
+    """Classify read-level BAM support for a short-read CNV/SV call (depth_ratio None: no reads in either flank)."""
     st = svtype.upper()
+    if depth_ratio is None and st in ("DEL", "LOSS", "DUP", "GAIN"):
+        return "NO_FLANK_COVERAGE"  # nothing to compare the depth inside with
     if st in ("DEL", "LOSS"):
         if depth_ratio <= 0.15:
             return "CONFIRMED_HOM_DEL"
@@ -722,7 +747,7 @@ def verify_exonic_svs_in_bam(
         ref_lens = dict(zip(af.references, af.lengths))
         for _, rec in df.iterrows():
             raw_chrom = str(rec["chrom"])
-            chrom = bam_contig(raw_chrom, has_chr)
+            chrom = alignment_contig(raw_chrom, has_chr, ref_lens)
             if chrom not in ref_lens:
                 continue
             clen = ref_lens[chrom]
@@ -739,7 +764,7 @@ def verify_exonic_svs_in_bam(
             r_dp, _ = _mean_depth_and_mapq(af, chrom, r_start, r_end) if r_end > r_start else (0.0, 0.0)
             flanks = [d for d in (l_dp, r_dp) if d > 0]
             flank_dp = round(sum(flanks) / len(flanks), 1) if flanks else 0.0
-            ratio = round(in_dp / flank_dp, 3) if flank_dp > 0 else 0.0
+            ratio = round(in_dp / flank_dp, 3) if flank_dp > 0 else None
 
             c1, d1 = _breakpoint_evidence(af, chrom, start)
             c2, d2 = _breakpoint_evidence(af, chrom, end) if end - start > 200 else (0, 0)
@@ -779,9 +804,13 @@ def check_pair_phasing_in_bam(
 ) -> dict[str, Any]:
     """
     Check cis vs. trans phasing between two 1-based SNV sites using shared reads / read pairs.
+    One base per site is compared, so a pair with an indel or MNV is reported as unphaseable.
     """
     p1, p2 = pos1 - 1, pos2 - 1
     dist = abs(pos2 - pos1)
+    if any(len(a) != 1 for a in (ref1, alt1, ref2, alt2)):
+        return {"distance_bp": dist, "shared_read_pairs": 0, "cis_supporting": 0, "trans_supporting": 0,
+                "phase_verdict": "UNPHASEABLE"}
 
     def _base_at(read: pysam.AlignedSegment, target_0: int) -> str | None:
         if read.reference_start is None or read.reference_end is None:
@@ -909,7 +938,7 @@ def check_candidate_phasing(
 
     with open_alignment(bam_path, reference) as af:
         for pair in pairs_to_check:
-            chrom = bam_contig(pair["chrom"], has_chr)
+            chrom = alignment_contig(pair["chrom"], has_chr, af.references)
             ph = check_pair_phasing_in_bam(
                 af, chrom,
                 pair["pos1"], pair["ref1"], pair["alt1"],
@@ -985,7 +1014,8 @@ def render_bam_report(
     if eh_res.get("status") == "OK":
         md.append(
             f"Screened **{eh_res['n_loci']}** GRCh38 repeat loci (sex=`{eh_res.get('sex_used')}`); "
-            f"**{eh_res['n_flagged']}** locus/loci outside normal range."
+            f"**{eh_res['n_flagged']}** locus/loci outside normal range"
+            + (f"; **{eh_res['n_no_call']}** with no call (not assessed)." if eh_res.get("n_no_call") else ".")
         )
         md.extend([
             "",
@@ -995,7 +1025,7 @@ def render_bam_report(
         ])
         by_locus = {r["locus"]: r for r in eh_res["loci"]}
         shown: set[str] = set()
-        for loc in list(PRIORITY_REPEAT_LOCI) + [r["locus"] for r in eh_res["flagged"]]:
+        for loc in list(PRIORITY_REPEAT_LOCI) + [r["locus"] for r in eh_res["flagged"] + (eh_res.get("no_call") or [])]:
             if loc in shown or loc not in by_locus:
                 continue
             shown.add(loc)
@@ -1018,9 +1048,10 @@ def render_bam_report(
             "|---|---|---:|---:|---:|---:|---:|---:|---|",
         ])
         for s in sv_rows:
+            ratio = "n/a" if s["depth_ratio"] is None else f"{s['depth_ratio']:.2f}"
             md.append(
                 f"| **{s['cds_genes']}** | {s['svtype']} `{s['chrom']}:{s['start']:,}-{s['end']:,}` ({s['gt_or_cn']}) | "
-                f"{s['length_bp']:,} bp | {s['inside_dp']}x | {s['flank_dp']}x | **{s['depth_ratio']:.2f}** | "
+                f"{s['length_bp']:,} bp | {s['inside_dp']}x | {s['flank_dp']}x | **{ratio}** | "
                 f"{s['mapq_inside']} | {s['clipped_reads']} / {s['discordant_pairs']} | **{s['bam_verdict']}** |"
             )
     else:
@@ -1240,12 +1271,16 @@ def main() -> None:
     out_json = rep_dir / "bam_blind_spots.json"
     out_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
-    if eh_res.get("status") == "OK" and eh_res.get("loci"):
-        pd.DataFrame(eh_res["loci"]).to_csv(rep_dir / "bam_repeat_expansions.tsv", sep="\t", index=False)
-    if sv_rows:
-        pd.DataFrame(sv_rows).to_csv(rep_dir / "bam_sv_verification.tsv", sep="\t", index=False)
-    if payload["hla_associations"]:
-        pd.DataFrame(payload["hla_associations"]).to_csv(rep_dir / "hla_disease_associations.tsv", sep="\t", index=False)
+    # A table with no rows this run is deleted, so last run's copy can't sit beside a report saying "Unavailable"
+    for name, rows in (
+        ("bam_repeat_expansions.tsv", eh_res.get("loci") if eh_res.get("status") == "OK" else None),
+        ("bam_sv_verification.tsv", sv_rows),
+        ("hla_disease_associations.tsv", payload["hla_associations"]),
+    ):
+        if rows:
+            pd.DataFrame(rows).to_csv(rep_dir / name, sep="\t", index=False)
+        else:
+            (rep_dir / name).unlink(missing_ok=True)
 
     report_md = render_bam_report(
         sample_label, bam_path, eh_res, smn_res, cyrius_res, sv_rows, phasing_rows, hla_res, ugt_res, identity_qc

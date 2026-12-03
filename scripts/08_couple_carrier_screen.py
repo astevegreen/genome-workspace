@@ -217,12 +217,19 @@ def _sv_bam_verdict_by_gene(bam_data: dict[str, Any] | None) -> dict[str, list[s
     if not bam_data:
         return out
     for s in bam_data.get("sv_verification") or []:
-        desc = f"{s['svtype']} ratio={s['depth_ratio']:.2f} ({s['bam_verdict']})"
+        ratio = "n/a" if s["depth_ratio"] is None else f"{s['depth_ratio']:.2f}"
+        desc = f"{s['svtype']} ratio={ratio} ({s['bam_verdict']})"
         for g in str(s.get("cds_genes") or "").split(","):
             g = g.strip()
             if g:
                 out[g].append(desc)
     return out
+
+
+def _repeat_no_calls(eh: dict[str, Any]) -> str:
+    """'; no call (not assessed): HTT, ...' for loci ExpansionHunter could not genotype, else ''."""
+    loci = [r["locus"] for r in eh.get("no_call") or []]
+    return f"; no call (not assessed): {', '.join(loci)}" if loci else ""
 
 
 def render_plain_language_summary(
@@ -421,10 +428,13 @@ def render_plain_language_summary(
             if not b or b.get("expansion_hunter", {}).get("status") != "OK":
                 return "Not run"
             eh = b["expansion_hunter"]
+            nc = _repeat_no_calls(eh)
+            if eh["n_flagged"] == 0 and nc:
+                return f"{eh['n_loci'] - eh['n_no_call']}/{eh['n_loci']} loci normal{nc}"
             if eh["n_flagged"] == 0:
                 return f"All {eh['n_loci']} loci normal (*HTT*, *C9ORF72*, *DMPK*, *FXN*, *ATXN*)"
             fl = ", ".join(f"{r['locus']} `{r['genotype']}` ({r['classification']})" for r in eh["flagged"])
-            return f"{eh['n_flagged']}/{eh['n_loci']} flagged: {fl}"
+            return f"{eh['n_flagged']}/{eh['n_loci']} flagged: {fl}{nc}"
 
         def _fmt_cyp2d6(b: dict[str, Any] | None) -> str:
             if not b or b.get("cyrius_cyp2d6", {}).get("status") != "OK":
@@ -900,9 +910,10 @@ def main() -> None:
             if not b or b.get("expansion_hunter", {}).get("status") != "OK":
                 return "Not run"
             eh = b["expansion_hunter"]
+            nc = _repeat_no_calls(eh)
             if eh["n_flagged"] == 0:
-                return f"0/{eh['n_loci']} expanded (all normal)"
-            return "; ".join(f"{r['locus']} `{r['genotype']}` ({r['classification']})" for r in eh["flagged"])
+                return f"0/{eh['n_loci']} expanded{nc}" if nc else f"0/{eh['n_loci']} expanded (all normal)"
+            return "; ".join(f"{r['locus']} `{r['genotype']}` ({r['classification']})" for r in eh["flagged"]) + nc
 
         def _cyp_cell(b: dict[str, Any] | None) -> str:
             if not b or b.get("cyrius_cyp2d6", {}).get("status") != "OK":
