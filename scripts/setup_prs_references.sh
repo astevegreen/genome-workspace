@@ -20,14 +20,27 @@ KG_DIR="${PRS_DIR}/1000g_hg38"
 SCORES_DIR="${PRS_DIR}/scores"
 mkdir -p "${KG_DIR}" "${SCORES_DIR}"
 
+# Check a finished download (<out>.part) and rename it to its real name; a damaged one is deleted.
+# Usage: keep_verified <out> <check command...>, where the command gets <out>.part as its last argument
+keep_verified() {
+  local out="$1"; shift
+  if [[ ! -s "${out}.part" ]] || ! "$@" "${out}.part" > /dev/null; then
+    echo "ERROR: incomplete or damaged download for ${out}; run this script again." >&2
+    rm -f "${out}.part"
+    exit 1
+  fi
+  mv -f "${out}.part" "${out}"
+}
+
 PLINK2=".venv-wsl/bin/plink2"
 if [[ ! -x "${PLINK2}" ]]; then
   echo "[1/4] Installing PLINK 2.0 into ${PLINK2}..."
-  curl -fL --retry 3 -o /tmp/plink2.zip "https://s3.amazonaws.com/plink2-assets/beta1/plink2_linux_x86_64_20261107.zip"
-  python3 -m zipfile -e /tmp/plink2.zip /tmp/plink2_extract
-  mv /tmp/plink2_extract/plink2 "${PLINK2}"
-  chmod +x "${PLINK2}"
-  rm -rf /tmp/plink2.zip /tmp/plink2_extract
+  PLINK_TMP="$(mktemp -d)"
+  trap 'rm -rf "${PLINK_TMP}"' EXIT
+  curl -fL --retry 3 -o "${PLINK_TMP}/plink2.zip" "https://s3.amazonaws.com/plink2-assets/beta1/plink2_linux_x86_64_20261107.zip"
+  python3 -m zipfile -e "${PLINK_TMP}/plink2.zip" "${PLINK_TMP}/extract"
+  chmod +x "${PLINK_TMP}/extract/plink2"
+  mv "${PLINK_TMP}/extract/plink2" "${PLINK2}"
 else
   echo "[1/4] PLINK 2.0 ready: $("${PLINK2}" --version)"
 fi
@@ -42,7 +55,8 @@ KING_OUT="${KG_DIR}/deg2_hg38.king.cutoff.out.id"
 if [[ ! -f "${PGEN}" ]]; then
   if [[ ! -f "${PGEN_ZST}" ]]; then
     echo "[2/4] Downloading 1000 Genomes GRCh38 pgen (~3.2 GB, one-time)..."
-    curl -fL --retry 5 -C - -o "${PGEN_ZST}" "https://www.dropbox.com/s/e5n8yr4n7y91fyp/all_hg38.pgen.zst?dl=1"
+    curl -fL --retry 5 -C - -o "${PGEN_ZST}.part" "https://www.dropbox.com/s/e5n8yr4n7y91fyp/all_hg38.pgen.zst?dl=1"
+    mv -f "${PGEN_ZST}.part" "${PGEN_ZST}"  # verified by the decompression below
   fi
   echo "[2/4] Decompressing all_hg38.pgen.zst via plink2..."
   # Via a .part file: an interrupted decompression must not leave a truncated pgen that the check above accepts
@@ -55,19 +69,22 @@ fi
 
 if [[ ! -f "${PVAR_ZST}" ]]; then
   echo "[2/4] Downloading 1000 Genomes GRCh38 pvar (~349 MB, one-time)..."
-  curl -fL --retry 5 -C - -o "${PVAR_ZST}" "https://www.dropbox.com/s/n6ko1td6ltd81bv/all_hg38_noannot.pvar.zst?dl=1"
+  curl -fL --retry 5 -C - -o "${PVAR_ZST}.part" "https://www.dropbox.com/s/n6ko1td6ltd81bv/all_hg38_noannot.pvar.zst?dl=1"
+  keep_verified "${PVAR_ZST}" "${PLINK2}" --zst-decompress
 else
   echo "[2/4] 1000G GRCh38 pvar ready: ${PVAR_ZST}"
 fi
 
 if [[ ! -f "${PSAM}" ]]; then
   echo "[2/4] Downloading 1000 Genomes GRCh38 psam..."
-  curl -fL --retry 3 -o "${PSAM}" "https://www.dropbox.com/scl/fi/u5udzzaibgyvxzfnjcvjc/hg38_corrected.psam?rlkey=oecjnk4vmbhc8b1p202l0ih4x&dl=1"
+  curl -fL --retry 3 -o "${PSAM}.part" "https://www.dropbox.com/scl/fi/u5udzzaibgyvxzfnjcvjc/hg38_corrected.psam?rlkey=oecjnk4vmbhc8b1p202l0ih4x&dl=1"
+  keep_verified "${PSAM}" grep -i superpop
 fi
 
 if [[ ! -f "${KING_OUT}" ]]; then
   echo "[2/4] Downloading 1000 Genomes unrelated cutoff list..."
-  curl -fL --retry 3 -o "${KING_OUT}" "https://www.dropbox.com/s/4zhmxpk5oclfplp/deg2_hg38.king.cutoff.out.id?dl=1"
+  curl -fL --retry 3 -o "${KING_OUT}.part" "https://www.dropbox.com/s/4zhmxpk5oclfplp/deg2_hg38.king.cutoff.out.id?dl=1"
+  keep_verified "${KING_OUT}" test -s
 fi
 
 # 3. Curated PGS Catalog GRCh38 harmonized scoring files
@@ -88,8 +105,9 @@ for pid in "${PGS_IDS[@]}"; do
   out="${SCORES_DIR}/${pid}_hmPOS_GRCh38.txt.gz"
   if [[ ! -s "${out}" ]]; then
     echo "  Fetching ${pid}..."
-    curl -fL --retry 3 -o "${out}" \
+    curl -fL --retry 3 -o "${out}.part" \
       "https://ftp.ebi.ac.uk/pub/databases/spot/pgs/scores/${pid}/ScoringFiles/Harmonized/${pid}_hmPOS_GRCh38.txt.gz"
+    keep_verified "${out}" gzip -t
   else
     echo "  Ready: ${out}"
   fi

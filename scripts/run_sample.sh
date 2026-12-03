@@ -11,9 +11,12 @@ fi
 
 LABEL="$1"
 FORCE_NORM=0
-if [[ "${2:-}" == "--force-norm" ]]; then
-  FORCE_NORM=1
-fi
+for arg in "${@:2}"; do
+  case "${arg}" in
+    --force-norm) FORCE_NORM=1 ;;
+    *) echo "Unknown option: ${arg} (use --force-norm)" >&2; exit 1 ;;
+  esac
+done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -89,17 +92,9 @@ VAR_NORM="${PROCESSED_DIR}/snp_indel.variants.norm.vcf.gz"
 GVCF_IN="${PROCESSED_DIR}/snp_indel.genome.vcf.gz"
 if [[ "${FORCE_NORM}" -eq 1 || ! -f "${VAR_NORM}" || ! -f "${VAR_NORM}.tbi" ]]; then
   echo "[${LABEL}] Extracting variant-only VCF & running bcftools norm -> ${VAR_NORM}"
-  # awk reads to the end: exiting early could kill bcftools with SIGPIPE and, under pipefail, the whole run
-  HAS_CHR="$(bcftools index -s "${GVCF_IN}" | awk '$1 ~ /^chr/ {found = 1} END {if (found) print "yes"}')"
-  if [[ "${HAS_CHR}" == "yes" ]]; then
-    echo "[${LABEL}] Detected 'chr' contig prefix; harmonizing to GRCh38 (1..22, X, Y, MT)..."
-    bcftools annotate --threads "${THREADS}" --rename-chrs "${CHR_MAP}" -Ou "${GVCF_IN}" \
-      | bcftools view --threads "${THREADS}" -e 'ALT="."' -Ou \
-      | bcftools norm --threads "${THREADS}" -m -any -f "${FASTA_BGZ}" -c w -Oz -o "${VAR_NORM}"
-  else
-    bcftools view --threads "${THREADS}" -r "${PRIMARY_CHROMS}" -e 'ALT="."' -Ou "${GVCF_IN}" \
-      | bcftools norm --threads "${THREADS}" -m -any -f "${FASTA_BGZ}" -c w -Oz -o "${VAR_NORM}"
-  fi
+  # index_raw_vcf has already renamed any 'chr' contigs in GVCF_IN
+  bcftools view --threads "${THREADS}" -r "${PRIMARY_CHROMS}" -e 'ALT="."' -Ou "${GVCF_IN}" \
+    | bcftools norm --threads "${THREADS}" -m -any -f "${FASTA_BGZ}" -c w -Oz -o "${VAR_NORM}"
   tabix -f -p vcf "${VAR_NORM}"
   echo "[${LABEL}] Normalized variant records: $(bcftools index -n "${VAR_NORM}")"
 else
@@ -125,7 +120,8 @@ echo "[${LABEL}] Running Step 7 (exonic CNV/SV, strict PASS gVCF coverage, PGx &
 
 if [[ -f "data/reference/prs/ref_distributions.json" ]]; then
   echo "[${LABEL}] Running Step 9 (1000G-calibrated Polygenic Risk Scores)..."
-  .venv-wsl/bin/python scripts/09_polygenic_risk.py --sample "${LABEL}"
+  .venv-wsl/bin/python scripts/09_polygenic_risk.py --sample "${LABEL}" \
+    || echo "[${LABEL}] Step 9 failed; an earlier polygenic risk report, if there is one, was not updated."
 else
   echo "[${LABEL}] PRS reference distributions not built yet (run 'bash scripts/setup_prs_references.sh' to enable Step 9)."
 fi
@@ -136,7 +132,8 @@ if [[ -n "${ALIGN_FOUND}" && "${IDENTITY_OK}" -eq 0 ]]; then
 elif [[ -n "${ALIGN_FOUND}" ]]; then
   echo "[${LABEL}] Alignment file detected: ${ALIGN_FOUND} (Step 3 wrote ${QC_DIR}/bam.idxstats.tsv)"
   echo "[${LABEL}] Running Step 10 (BAM blind-spot callers: ExpansionHunter, SMNCopyNumberCaller, Cyrius, T1K, UGT1A1 TA repeat, SV/phasing check)..."
-  .venv-wsl/bin/python scripts/10_bam_blind_spots.py --sample "${LABEL}" --threads "${THREADS}"
+  .venv-wsl/bin/python scripts/10_bam_blind_spots.py --sample "${LABEL}" --threads "${THREADS}" \
+    || echo "[${LABEL}] Step 10 failed; earlier BAM results, if there are any, were not updated."
 else
   echo "[${LABEL}] No BAM/CRAM alignment file found in data/alignments/${LABEL}/ (skipping alignment-based blind-spot callers)."
 fi
