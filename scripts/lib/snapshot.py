@@ -103,6 +103,11 @@ def class_direction(old_cls: str, new_cls: str) -> str:
     return "up" if b > a else "down"
 
 
+def stars_direction(old: int, new: int) -> str:
+    """'up' or 'down' by review stars, or 'lateral' when only the review-status text changed."""
+    return "lateral" if old == new else "up" if new > old else "down"
+
+
 def zygosity_from_gt(gt: str) -> str:
     alleles = [a for a in gt.replace("|", "/").split("/") if a not in ("", ".")]
     if not alleles:
@@ -268,7 +273,7 @@ def diff_snapshots(old: dict[str, Any], new: dict[str, Any], lookup: Lookup | No
             elif a.get("stars") != b.get("stars") or a.get("review_status") != b.get("review_status"):
                 rows.append(_row("review_status", key, gene, f"{a.get('review_status', '')} ({_stars(a.get('stars'))})",
                                  f"{b.get('review_status', '')} ({_stars(b.get('stars'))})", b["class"],
-                                 "up" if b.get("stars", 0) > a.get("stars", 0) else "down"))
+                                 stars_direction(a.get("stars") or 0, b.get("stars") or 0)))
         elif b:
             rows.append(_row("new_finding", key, gene, "", _fmt_variant(b),
                              "Not tracked last run (then benign or likely benign, absent from ClinVar, or not called)."

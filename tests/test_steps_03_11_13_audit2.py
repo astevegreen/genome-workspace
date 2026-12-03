@@ -167,9 +167,12 @@ def test_step3_reused_check_drops_the_reason_from_an_unreadable_run(s3, monkeypa
     _touch(s3["bam"])
     assert _run(monkeypatch, step3, "--sample", "sampleA") == 0
     real_find = step3.find_alignment
-    monkeypatch.setattr(step3, "find_alignment", lambda label: s3["bam"].with_name("unmounted.bam"))
+    parked = s3["bam"].with_name("parked")
+    s3["bam"].rename(parked)  # the same link target, not there this run
+    monkeypatch.setattr(step3, "find_alignment", lambda label: s3["bam"])
     assert _run(monkeypatch, step3, "--sample", "sampleA") == 0
     assert "reason" in _qc(s3)["bam_check"]  # carried over while the BAM was unreadable
+    parked.rename(s3["bam"])
     monkeypatch.setattr(step3, "find_alignment", real_find)
     assert _run(monkeypatch, step3, "--sample", "sampleA") == 0
     bam = _qc(s3)["bam_check"]

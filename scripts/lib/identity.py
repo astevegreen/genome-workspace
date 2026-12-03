@@ -175,7 +175,7 @@ def coverage_ratios(index_stats: list[tuple[str, int, int]]) -> dict[str, float 
     base = auto_reads / auto_len
     return {
         "x_ratio": round((x[1] / x[0]) / base, 3) if x and x[0] else None,
-        "y_ratio": round((y[1] / y[0]) / base, 3) if y and y[0] else 0.0,
+        "y_ratio": round((y[1] / y[0]) / base, 3) if y and y[0] else None,
     }
 
 
@@ -264,20 +264,23 @@ def alignment_fingerprint(bam_path: Path) -> dict[str, Any]:
 
 
 def load_identity_qc(rep_dir: Path) -> dict[str, Any] | None:
+    """The identity QC result, or None when the file is missing or unreadable (bam_results_usable tells them apart)."""
     p = Path(rep_dir) / QC_JSON
     if not p.exists():
         return None
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        qc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return None
+    return qc if isinstance(qc, dict) else None
 
 
 def bam_results_usable(rep_dir: Path) -> bool:
-    """False when the identity QC failed, so BAM-derived results must not reach the reports."""
+    """False when the identity QC failed or its file is unreadable: BAM-derived results must not reach the reports."""
     qc = load_identity_qc(rep_dir)
     if qc is None:
-        return True  # results from before this check existed
+        # No file: results from before this check existed. A file that can't be read counts as FAIL.
+        return not (Path(rep_dir) / QC_JSON).exists()
     return qc.get("status") != "FAIL"
 
 
