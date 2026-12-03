@@ -170,7 +170,9 @@ def interpret_hla_b27(hla: dict[str, Any]) -> dict[str, Any]:
             "next_step": "Worth mentioning if long-lasting inflammatory back pain (worse with rest, better with movement) or a painful red eye ever comes up.",
         }
     if every:
-        labels = sorted(a.removeprefix("HLA-") for a in every)
+        labels = [a.removeprefix("HLA-") for a in sorted(certain)] + [
+            f"possible {a.removeprefix('HLA-')} (tied call)" for a in sorted(every - certain)
+        ]
         return {
             **entry,
             "tier": "PARTIAL",

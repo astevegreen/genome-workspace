@@ -505,10 +505,6 @@ def test_is_strong_conflicting_reads_clinvar_vcf_format() -> None:
     assert is_strong_conflicting({"clnsigconf": "Likely_pathogenic_(1)|Uncertain_significance_(4)"}) is False
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "normalize_gt_unphased sorts phased alleles ('1|0' -> '0/1') but leaves an unphased '1/0' as is, so "
-    "derive_apoe_diplotype reports it as Unresolved. Fixing it changes a shown APOE result: owner decision."
-))
 def test_unphased_reversed_heterozygote_is_normalized() -> None:
     assert normalize_gt_unphased("1/0") == "0/1"
     assert derive_apoe_diplotype("1/0", "0/0") == "ε3/ε4"
