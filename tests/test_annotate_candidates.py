@@ -345,8 +345,9 @@ def test_main_end_to_end_renders_report(tmp_path: Path, monkeypatch: pytest.Monk
     (reports / "carrier_screen_raw.json").write_text(json.dumps(_raw_summary()), encoding="utf-8")
     _write_vcf(proc / "snp_indel.variants.norm.vcf.gz", [
         "1\t1050\t.\tC\tT\t50\tPASS\t.\tGT:DP:GQ:AD\t0/1:30:99:15,15",
+        "1\t5000\t.\tT\tC\t50\tPASS\t.\tGT:DP:GQ:AD\t0/1:30:99:15,15",  # the conflicting-P/LP hit: not in 2b
     ])
-    _write_cds_bed(ref_dir / "gencode.v46.cds.nochr.bed.gz", [("1", 1000, 1100, "BRCA1")])
+    _write_cds_bed(ref_dir / "gencode.v46.cds.nochr.bed.gz", [("1", 1000, 1100, "BRCA1"), ("1", 4990, 5010, "BRCA2")])
 
     FakeAnnotationClient.instances = []
 
@@ -354,7 +355,7 @@ def test_main_end_to_end_renders_report(tmp_path: Path, monkeypatch: pytest.Monk
         return FakeAnnotationClient(
             cache_path, refresh,
             variants={"1-4000-G-A": _af(0.08)},       # common: demoted to the audit-trail section
-            vep={"1-1050-C-T": _high("frameshift_variant")},
+            vep={"1-1050-C-T": _high("frameshift_variant"), "1-5000-T-C": _high()},
         )
 
     monkeypatch.setattr(step5, "REPO_ROOT", tmp_path)

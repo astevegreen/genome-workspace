@@ -442,12 +442,6 @@ def test_main_end_to_end_on_synthetic_inputs(tmp_path: Path, monkeypatch: pytest
     assert "## 5. ClinVar Risk-Factor / Protective Hits (`1` total" in md
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Reporting question left to the owner: when the variant VCF has no index entry for a "
-    "marker's contig (e.g. no MT calls at all), the gVCF lookup is skipped too, so a covered "
-    "reference site is reported NOT_COVERED instead of REF_CONFIRMED.",
-)
 def test_marker_on_contig_missing_from_variant_vcf_still_uses_gvcf(tmp_path: Path) -> None:
     _, _, _, chrom, pos, ref, _, _ = _marker("rs267606617")
     assert chrom == "MT"
