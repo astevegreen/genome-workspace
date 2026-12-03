@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import gzip
+import hashlib
 import json
 import math
 import shutil
@@ -52,6 +53,9 @@ PREPARED_DIR = PRS_DIR / "prepared"
 AUTOSOMES = {str(i) for i in range(1, 23)}
 ACGT = {"A", "C", "G", "T"}
 SUPERPOPS = ("EUR", "AFR", "EAS", "SAS", "AMR")
+
+# Raise this when a change to the code below changes the prepared score table or the 1000G distributions
+BUILD_VERSION = 2
 
 # Curated GRCh38 harmonized PGS Catalog clinical panel
 # Tuple: (pgs_id, trait_label, category, sex_scope, citation_note)
@@ -97,6 +101,24 @@ def _atomic_write_text(path: Path, text: str) -> None:
     tmp = path.with_name(path.name + ".part")
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
+
+
+def _build_hash() -> str:
+    """Hash of what the 1000G build is made from: code version, trait panel, and the input files' sizes and times.
+
+    Files are compared by size and modification time, not content: the 1000G panel is several GB.
+    """
+    inputs = [SCORES_DIR / f"{p[0]}_hmPOS_GRCh38.txt.gz" for p in PGS_PANEL]
+    inputs += [KG_DIR / n for n in (
+        "all_hg38.pgen", "all_hg38_noannot.pvar.zst", "hg38_corrected.psam", "deg2_hg38.king.cutoff.out.id",
+    )]
+    stats = [(p.name, p.stat().st_size, p.stat().st_mtime_ns) if p.exists() else (p.name,) for p in inputs]
+    return hashlib.sha256(json.dumps([BUILD_VERSION, PGS_PANEL, stats]).encode()).hexdigest()
+
+
+def _stored_hash(path: Path) -> str | None:
+    """The build hash saved in a JSON file; None when the file is absent or from before the hash was stored."""
+    return json.loads(path.read_text(encoding="utf-8")).get("build_hash") if path.exists() else None
 
 
 def _stream_pgs_to_chrom_buckets(
@@ -146,10 +168,13 @@ def _stream_pgs_to_chrom_buckets(
             oth = ""
             if alt_oth_idx is not None and alt_oth_idx < len(parts):
                 oth = parts[alt_oth_idx].upper()
+            listed_oth = oth
             if oth not in ACGT and oth_idx is not None and oth_idx < len(parts):
                 oth = parts[oth_idx].upper()
             if oth and oth not in ACGT:
                 continue
+            if listed_oth and not oth:
+                continue  # an indel other allele with nothing inferred: without it the row would match any SNP here
             try:
                 wt = float(parts[wt_idx])
             except ValueError:
@@ -221,7 +246,11 @@ def build_reference_distributions() -> None:
     build_meta_path = PREPARED_DIR / "build_meta.json"
     pgs_ids = [p[0] for p in PGS_PANEL]
 
-    if build_meta_path.exists() and combined_score_tsv.exists() and extract_ids_txt.exists():
+    dist_path = PRS_DIR / "ref_distributions.json"
+    aim_tsv = PRS_DIR / "ancestry_afs.tsv"
+    build_hash = _build_hash()
+
+    if _stored_hash(build_meta_path) == build_hash and combined_score_tsv.exists() and extract_ids_txt.exists():
         print("[PRS Build] Reusing prepared score table & metadata from disk...")
         meta = json.loads(build_meta_path.read_text(encoding="utf-8"))
         pgs_totals = meta["pgs_totals"]
@@ -254,15 +283,17 @@ def build_reference_distributions() -> None:
 
         def _load_chrom_bucket(chrom: str) -> dict[int, list[tuple[int, str, str, float]]]:
             bucket: dict[int, list[tuple[int, str, str, float]]] = defaultdict(list)
-            seen_per_score: set[tuple[int, int]] = set()
+            seen_per_score: set[tuple[int, int, str, str]] = set()
             with open(chrom_paths[chrom], encoding="utf-8") as fh:
                 for line in fh:
                     pos_s, pidx_s, eff, oth, wt_s = line.rstrip("\n").split("\t")
                     pos = int(pos_s)
                     pidx = int(pidx_s)
-                    if (pos, pidx) in seen_per_score:
+                    # Two rows at one position are duplicates only if their alleles match, in either order
+                    key = (pos, pidx, *sorted((eff, oth)))
+                    if key in seen_per_score:
                         continue
-                    seen_per_score.add((pos, pidx))
+                    seen_per_score.add(key)
                     bucket[pos].append((pidx, eff, oth, float(wt_s)))
             return bucket
 
@@ -288,6 +319,11 @@ def build_reference_distributions() -> None:
         current_chrom: str | None = None
         chrom_dict: dict[int, list[tuple[int, str, str, float]]] = {}
         seen_chrom_vids: set[str] = set()
+
+        # Everything below is derived from the table rewritten here. An interrupted rebuild must not leave the old
+        # results to be paired with the new table, so Step 9 stops with "not built yet" instead.
+        for derived in (build_meta_path, dist_path, aim_tsv):
+            derived.unlink(missing_ok=True)
 
         try:
             with open(combined_score_tsv, "w", encoding="utf-8") as fout, \
@@ -322,8 +358,10 @@ def build_reference_distributions() -> None:
                         continue
 
                     row_weights = [0.0] * len(PGS_PANEL)
-                    any_match = False
+                    matched: set[int] = set()
                     for pidx, eff, oth, wt in hits:
+                        if pidx in matched:
+                            continue  # one weight per score and variant (a row with no other allele can match twice)
                         oriented = orient_weight_to_alt(eff, oth, wt, ref, alt)
                         if oriented is None:
                             continue
@@ -331,9 +369,9 @@ def build_reference_distributions() -> None:
                         row_weights[pidx] = alt_w
                         ref_offsets[pidx] += offset
                         matched_counts[pidx] += 1
-                        any_match = True
+                        matched.add(pidx)
 
-                    if any_match:
+                    if matched:
                         seen_chrom_vids.add(vid)
                         total_unique_matched += 1
                         w_strs = [f"{w:.8g}" if w != 0.0 else "0" for w in row_weights]
@@ -374,6 +412,7 @@ def build_reference_distributions() -> None:
         _atomic_write_text(
             build_meta_path,
             json.dumps({
+                "build_hash": build_hash,
                 "pgs_totals": pgs_totals,
                 "matched_counts": matched_counts,
                 "ref_offsets": ref_offsets,
@@ -381,8 +420,7 @@ def build_reference_distributions() -> None:
             }),
         )
 
-    dist_path = PRS_DIR / "ref_distributions.json"
-    if dist_path.exists():
+    if _stored_hash(dist_path) == build_hash:
         print(f"[PRS Build] Reusing existing 1000G empirical distributions: {dist_path}")
     else:
         # Step 3: Score all unrelated 1000G individuals across all 9 traits in ONE PLINK 2.0 pass
@@ -414,6 +452,7 @@ def build_reference_distributions() -> None:
         sscore_df["SuperPop"] = sscore_df[iid_col].map(pop_map).fillna("UNKNOWN")
 
         distributions: dict[str, Any] = {
+            "build_hash": build_hash,
             "n_ref_samples_total": int(len(sscore_df)),
             "superpop_counts": {
                 sp: int((sscore_df["SuperPop"] == sp).sum()) for sp in SUPERPOPS
@@ -463,7 +502,6 @@ def build_reference_distributions() -> None:
 
     # Step 4: Compute superpopulation AFs for the ~1,500 ancestry-informative markers
     # First extract the ~1,500 AIM sites into a tiny pfile via `--extract range`
-    aim_tsv = PRS_DIR / "ancestry_afs.tsv"
     if aim_tsv.exists():
         print(f"[PRS Build] Reusing existing ancestry AFs: {aim_tsv}")
         return
@@ -518,13 +556,14 @@ def build_reference_distributions() -> None:
     aim_rows = []
     for vid, chrom, pos, ref, alt in aim_records:
         afs = {sp: aim_af_by_pop[sp].get(vid) for sp in SUPERPOPS}
-        if any(v is None for v in afs.values()):
-            continue
+        if any(pd.isna(v) for v in afs.values()):
+            continue  # absent from a population's table, or NA because nobody there was genotyped
         # Only keep informative markers where AF differs across superpopulations
         vals = list(afs.values())
         if max(vals) - min(vals) >= 0.10:
             aim_rows.append({"id": vid, "chrom": chrom, "pos": pos, "ref": ref, "alt": alt, **afs})
-    _atomic_write_text(aim_tsv, pd.DataFrame(aim_rows).to_csv(sep="\t", index=False))
+    aim_cols = ["id", "chrom", "pos", "ref", "alt", *SUPERPOPS]  # the header is written even with no markers
+    _atomic_write_text(aim_tsv, pd.DataFrame(aim_rows, columns=aim_cols).to_csv(sep="\t", index=False))
     print(f"[PRS Build] Saved {len(aim_rows)} ancestry-informative markers to {aim_tsv}")
 
 
@@ -538,14 +577,14 @@ def estimate_superpopulation(
     """
     df = pd.read_csv(ancestry_afs_tsv, sep="\t", dtype={"chrom": str})
     if df.empty:
-        return {"inferred_superpop": "EUR", "n_markers": 0, "log_likelihoods": {}}
+        return {"inferred_superpop": "EUR", "n_markers": 0, "log_likelihoods": {}, "fallback": True}
 
     # Lookup personal ALT dosages for AIMs via targeted tabix fetch
     loglik = {sp: 0.0 for sp in SUPERPOPS}
     eps = 0.005
     n_used = 0
     with _open_indexed_vcf(personal_vcf) as vf:
-        for _, r in df.iterrows():
+        for _, r in df.dropna(subset=list(SUPERPOPS)).iterrows():
             chrom, pos, ref, alt = str(r["chrom"]), int(r["pos"]), str(r["ref"]), str(r["alt"])
             dosage = 0
             try:
@@ -575,11 +614,12 @@ def estimate_superpopulation(
                 loglik[sp] += math.log(prob)
 
     ranked = sorted(loglik.items(), key=lambda x: x[1], reverse=True)
-    best_pop = ranked[0][0]
+    best_pop = ranked[0][0] if n_used else "EUR"
     return {
         "inferred_superpop": best_pop,
         "n_markers": n_used,
         "log_likelihoods": {k: round(v, 2) for k, v in ranked},
+        "fallback": n_used == 0,
     }
 
 
@@ -678,11 +718,12 @@ def render_prs_report(
     rows: list[dict[str, Any]],
 ) -> str:
     pop = ancestry["inferred_superpop"]
+    fallback = " — **fallback: no ancestry marker could be read, so ancestry was not estimated**" if ancestry.get("fallback") else ""
     md = [
         f"# Local Polygenic Risk Score (PRS) Report — {sample_label.title()}",
         "",
         f"**Run Date:** {ref_meta['run_date']} | **Reference Panel:** 1000 Genomes Phase 3 GRCh38 (unrelated) | "
-        f"**Matched Superpopulation:** `{pop}` ({ancestry['n_markers']} ancestry markers)",
+        f"**Matched Superpopulation:** `{pop}` ({ancestry['n_markers']} ancestry markers){fallback}",
         "",
         "> **Clinical & Scientific Disclaimer:** Polygenic Risk Scores aggregate thousands to millions of common variants "
         "to estimate relative genetic predisposition compared to a reference population. They are **not** diagnostic, do **not** "
@@ -713,7 +754,7 @@ def render_prs_report(
         "- **Alzheimer's (`PGS000334`):** Interpret alongside your *APOE* diplotype in `deep_dive_report.md`.",
         "",
         "## 3. Ancestry Calibration QC",
-        f"- **Best-matching 1000G superpopulation:** **`{pop}`** (evaluated across {ancestry['n_markers']} autosomal ancestry-informative SNPs).",
+        f"- **Best-matching 1000G superpopulation:** **`{pop}`** (evaluated across {ancestry['n_markers']} autosomal ancestry-informative SNPs){fallback}.",
         "- **Superpopulation log-likelihoods:** " + ", ".join(f"`{k}`={v:,.1f}" for k, v in ancestry.get("log_likelihoods", {}).items()),
         "- Full multi-ancestry percentiles (`EUR`, `AFR`, `EAS`, `SAS`, `AMR`) are saved in `polygenic_risk_scores.tsv`.",
     ])
@@ -742,6 +783,13 @@ def run_sample_prs(sample_label: str, override_pop: str | None = None) -> None:
     ref_meta = get_reference_metadata(REFERENCE_DIR)
     distributions = json.loads(dist_path.read_text(encoding="utf-8"))
 
+    if distributions.get("build_hash") != _build_hash():
+        print(
+            "[PRS] The 1000G reference was built from other inputs or by an older version of this script; run "
+            "`bash scripts/setup_prs_references.sh` to rebuild it.",
+            file=sys.stderr,
+        )
+
     # Check an override before the slow ancestry pass, instead of a KeyError after it.
     if override_pop:
         known = {sp for s in distributions["scores"].values() for sp in s["populations"]}
@@ -753,6 +801,7 @@ def run_sample_prs(sample_label: str, override_pop: str | None = None) -> None:
     pop = override_pop.upper() if override_pop else ancestry["inferred_superpop"]
     if override_pop:
         ancestry["inferred_superpop"] = pop
+        ancestry["fallback"] = False
     print(f"[PRS: {sample_label}] Matched superpopulation: {pop} ({ancestry['n_markers']} AIMs)")
 
     print(f"[PRS: {sample_label}] Scoring {len(PGS_PANEL)} PGS traits across normalized 30x WGS...")
