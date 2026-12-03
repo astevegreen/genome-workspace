@@ -320,7 +320,9 @@ def main() -> None:
                     filtered_artifacts.append(row)
 
     # Scan for unreported HIGH-impact LoF variants across all 84 ACMG SF v3.3 genes
+    # (conflicting P/LP hits are already reported in their own list)
     known_plp_vids = {r["variant_id"] for r in enriched_rows}
+    known_plp_vids |= {r["variant_id"] for r in buckets.get("conflicting_plp", [])}
     novel_acmg_lofs = scan_novel_acmg_lof(
         processed_dir / "snp_indel.variants.norm.vcf.gz",
         REFERENCE_DIR / "gencode.v46.cds.nochr.bed.gz",
@@ -345,6 +347,8 @@ def main() -> None:
     cnv_sv_flagged = [x for x in data["cnv_sv_overlaps"] if x["artifact_flag"] != "OK"]
 
     stats = data["personal_stats"]
+    # Step 4 counts non-reference genotypes only in a full scan, not with the bcftools pre-filter
+    non_ref = f" ({stats['non_ref_calls']:,} non-reference genotypes)" if "non_ref_calls" in stats else ""
     counts = data["counts"]
     md = [
         f"# Personal 30x WGS Carrier Screening & Clinical Variant Report ({args.sample.title()})",
@@ -357,7 +361,7 @@ def main() -> None:
         "by a CLIA-certified clinical laboratory and reviewed with a physician or certified genetic counselor.",
         "",
         "## 1. Run Summary",
-        f"- **Personal normalized variant records scanned (GRCh38 primary contigs):** {stats.get('total_variant_records', 0):,} ({stats.get('non_ref_calls', 0):,} non-reference genotypes)",
+        f"- **Personal normalized variant records scanned (GRCh38 primary contigs):** {stats.get('total_variant_records', 0):,}{non_ref}",
         f"- **Incidental / Autosomal Dominant / ACMG SF {ACMG_SF_VERSION} P/LP hits (after artifact filter):** {len(clean_incidental)} *(raw: {counts['incidental_ad_acmg']})*",
         f"- **Unreported rare `HIGH`-impact LoF variants in ACMG SF {ACMG_SF_VERSION} genes:** {len(novel_acmg_lofs)}",
         f"- **Homozygous / Hemizygous / Potential Compound-Het P/LP hits:** {len(clean_hom_hemi)}",
@@ -373,7 +377,7 @@ def main() -> None:
         "",
         render_variant_table(clean_incidental),
         f"### 2b. Unreported Rare `HIGH`-Impact LoF Candidates in ACMG SF {ACMG_SF_VERSION} Genes",
-        "_Frameshift, stop-gained, or canonical splice variants (`PASS`, gnomAD AF < 0.1% or absent) not yet cataloged as ClinVar P/LP._",
+        "_VEP HIGH-impact (e.g. frameshift, stop-gained, or canonical splice) variants (`PASS`, gnomAD AF < 0.1% or absent) not yet cataloged as ClinVar P/LP._",
         "",
     ]
 

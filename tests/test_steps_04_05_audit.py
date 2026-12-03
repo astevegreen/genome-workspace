@@ -121,13 +121,7 @@ def test_screen_snp_indels_says_why_the_bcftools_prefilter_was_skipped(
     assert list(scratch.iterdir()) == []  # the temp output is removed
 
 
-@pytest.mark.xfail(
-    reason="With the bcftools pre-filter on, non_ref_calls is set to the total record count, so reference "
-    "calls in the input count as 'non-reference genotypes' in the report's run summary (the full scan "
-    "counts them correctly). Changing it changes a reported number, so it is left for the owner.",
-    strict=True,
-)
-def test_screen_snp_indels_prefilter_counts_only_non_ref_calls(
+def test_screen_snp_indels_prefilter_gives_no_non_ref_count(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     personal = _write_vcf(tmp_path / "personal.vcf.gz", _personal_body())
@@ -141,21 +135,18 @@ def test_screen_snp_indels_prefilter_counts_only_non_ref_calls(
     monkeypatch.setattr(step4.subprocess, "run", copying_run)
 
     _, stats = step4.screen_snp_indels(personal, _CLIN_INDEX, {}, targets_vcf=targets)
-    assert stats["total_variant_records"] == 3
-    assert stats["non_ref_calls"] == 2
+    # The pre-filter never reads the other records, so there is no non-ref count to report
+    assert stats == {"total_variant_records": 3}
 
 
-@pytest.mark.xfail(
-    reason="A 1/2 genotype (two different ALTs at one unsplit site) is called HOM_ALT, so each ALT is "
-    "reported as homozygous. Inputs are bcftools-normalized (split), so this is latent; changing it "
-    "changes zygosity and buckets, so it is left for the owner.",
-    strict=True,
-)
 def test_evaluate_personal_call_two_different_alts_is_not_homozygous(tmp_path: Path) -> None:
     vcf = _write_vcf(tmp_path / "one.vcf.gz", [f"1\t1000\t.\tA\tG,T\t50\tPASS\t.\t{_FMT}\t1/2:30:99:0,15,15"])
     with pysam.VariantFile(str(vcf)) as vf:
         rec = next(iter(vf))
-    assert step4.evaluate_personal_call(rec)["zygosity"] != "HOM_ALT"
+        for idx in (1, 2):
+            call = step4.evaluate_personal_call(rec, idx)
+            assert (call["zygosity"], call["ab"], call["qc_tier"]) == ("HET", 0.5, "HIGH")
+            assert "two different ALTs" in call["qc_notes"]
 
 
 # ======================================================================== Step 5

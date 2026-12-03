@@ -50,7 +50,11 @@ def check_sex_qc(norm_vcf: Path, expected_sex: str) -> dict[str, Any]:
     x_hom_or_hemi = 0
     y_vars = 0
     with pysam.VariantFile(str(norm_vcf)) as vf:
-        for rec in vf.fetch("X"):
+        try:
+            x_recs = vf.fetch("X")
+        except ValueError:
+            x_recs = iter(())  # no chrX records in the index
+        for rec in x_recs:
             if rec.pos < 2_800_000 or rec.pos > 155_700_000:
                 continue
             gt = next(iter(rec.samples.values())).get("GT")
@@ -69,11 +73,12 @@ def check_sex_qc(norm_vcf: Path, expected_sex: str) -> dict[str, Any]:
             pass
     total_x = x_het + x_hom_or_hemi
     het_ratio = round(x_het / total_x, 4) if total_x else 0.0
-    inferred = "F" if het_ratio > 0.25 else "M"
+    # No non-PAR chrX calls say nothing about sex: a 0.0 ratio would read as male
+    inferred = "UNKNOWN" if not total_x else "F" if het_ratio > 0.25 else "M"
     return {
         "expected_sex": expected_sex,
         "inferred_sex": inferred,
-        "concordant": inferred == expected_sex,
+        "concordant": None if inferred == "UNKNOWN" else inferred == expected_sex,
         "non_par_x_het": x_het,
         "non_par_x_hom_hemi": x_hom_or_hemi,
         "non_par_x_het_ratio": het_ratio,
@@ -226,6 +231,16 @@ def _sv_bam_verdict_by_gene(bam_data: dict[str, Any] | None) -> dict[str, list[s
     return out
 
 
+def _only_bam_partner(
+    male_lbl: str, fem_lbl: str, male_bam: dict[str, Any] | None, fem_bam: dict[str, Any] | None
+) -> tuple[str, str] | None:
+    """(partner with BAM results, partner without), or None when both or neither have them."""
+    if bool(male_bam) == bool(fem_bam):
+        return None
+    names = (male_lbl.title(), fem_lbl.title())
+    return names if male_bam else names[::-1]
+
+
 def _repeat_no_calls(eh: dict[str, Any]) -> str:
     """'; no call (not assessed): HTT, ...' for loci ExpansionHunter could not genotype, else ''."""
     loci = [r["locus"] for r in eh.get("no_call") or []]
@@ -288,13 +303,16 @@ def render_plain_language_summary(
         md.append(f"Summary of the joint comparison between {m_name}'s and {f_name}'s whole-genome sequences:")
 
     has_bam = bool(male_bam or fem_bam)
+    only = _only_bam_partner(male_lbl, fem_lbl, male_bam, fem_bam)
+    run_on = f"{only[0]}'s 30x WGS alignment only (no BAM results for {only[1]})" if only else "both 30x WGS alignments"
+    audited = f"only {only[0]}'s calls have been audited" if only else "all have now been audited"
     bam_exec_note = (
-        "5. **BAM-Resolved Blind Spots & Remaining Clinical Follow-Up:** Specialized BAM callers (**ExpansionHunter**, **SMNCopyNumberCaller**, **Cyrius**) have now been run on both 30x WGS alignments for **Fragile X (*FMR1*)**, **SMA (*SMN1*/*SMN2*)**, **repeat expansions**, and **full *CYP2D6* star alleles/CNVs/hybrids** (see Section 3 & Section 5). Three high-homology blind spots still require a clinical carrier panel (**Alpha-Thalassemia**, **CAH**, and **Gaucher**), and any BAM-based reproductive/PGx finding should still be confirmed clinically."
+        "5. **BAM-Resolved Blind Spots & Remaining Clinical Follow-Up:** Specialized BAM callers (**ExpansionHunter**, **SMNCopyNumberCaller**, **Cyrius**) have now been run on " + run_on + " for **Fragile X (*FMR1*)**, **SMA (*SMN1*/*SMN2*)**, **repeat expansions**, and **full *CYP2D6* star alleles/CNVs/hybrids** (see Section 3 & Section 5). Three high-homology blind spots still require a clinical carrier panel (**Alpha-Thalassemia**, **CAH**, and **Gaucher**), and any BAM-based reproductive/PGx finding should still be confirmed clinically."
         if has_bam
         else "5. **Recommended Clinical Follow-Up:** Even 30x whole-genome sequencing has five well-known short-read blind spots (**Fragile X**, **SMA**, **Alpha-Thalassemia**, **CAH**, and **Gaucher**). Standard clinical carrier screening covers these gaps; uploading BAM/CRAM alignment files in the future will also unlock local callers for several of them."
     )
     sv_exec_note = (
-        f"*(Additionally, {len(shared_sv_only)} gene(s) had shared short-read structural variant calls—{len(shared_sv_only) - len(non_poly_shared_svs)} in known common/HLA regions and {len(non_poly_shared_svs)} in other loci; all have now been audited for read-level depth/breakpoint support in the technical couple report.)*"
+        f"*(Additionally, {len(shared_sv_only)} gene(s) had shared short-read structural variant calls—{len(shared_sv_only) - len(non_poly_shared_svs)} in known common/HLA regions and {len(non_poly_shared_svs)} in other loci; {audited} for read-level depth/breakpoint support in the technical couple report.)*"
         if has_bam
         else f"*(Additionally, {len(shared_sv_only)} gene(s) had shared short-read structural variant calls—{len(shared_sv_only) - len(non_poly_shared_svs)} in known common/HLA regions and {len(non_poly_shared_svs)} in other loci, documented transparently in the technical couple report for future BAM/IGV verification.)*"
     )
@@ -337,6 +355,12 @@ def render_plain_language_summary(
             "|---|---|---|---|---:|---|",
         ])
         for r in rows:
+            if r.get("not_checked"):
+                md.append(
+                    f"| **{r['gene']}** | {r['moi']} | `{r['carrier_variant']}` ({r['carrier_rsid']}) | "
+                    f"{r['carrier_evidence']} | - | **Not checked** ({r['not_checked']}) |"
+                )
+                continue
             n_rv = r["partner_rare_coding_count"]
             n_sv = r["partner_exonic_sv_count"]
             status_txt = (
@@ -454,7 +478,9 @@ def render_plain_language_summary(
             return "Not run"
 
         md.extend([
-            "The following former VCF blind spots have now been directly screened using the raw 30x WGS BAM alignments (research-grade; confirm clinically before reproductive or prescribing decisions):",
+            "The following former VCF blind spots have now been directly screened using "
+            + (f"{only[0]}'s raw 30x WGS BAM alignment only" if only else "the raw 30x WGS BAM alignments")
+            + " (research-grade; confirm clinically before reproductive or prescribing decisions):",
             "",
             f"| Blind-Spot Assay | {m_name} | {f_name} |",
             "|---|---|---|",
@@ -631,6 +657,21 @@ def main() -> None:
                     checked_gene_partner.add((gene, partner_lbl))
                     cds_entry = cds_by_gene.get(gene)
                     if not cds_entry:
+                        partner_rescue_rows.append({
+                            "carrier_partner": carrier_lbl,
+                            "checked_partner": partner_lbl,
+                            "gene": gene,
+                            "moi": hit["moi"],
+                            "carrier_variant": hit["variant_id"],
+                            "carrier_rsid": hit["rsid"],
+                            "carrier_evidence": f"{hit['evidence_tier']} ({hit['clnsig']})",
+                            "partner_cds_bp": None,
+                            "partner_pct_ge_10x": None,
+                            "partner_rare_coding_count": None,
+                            "partner_rare_coding_variants": [],
+                            "partner_exonic_sv_count": None,
+                            "not_checked": "no GENCODE CDS entry",
+                        })
                         continue
                     chrom, exons = cds_entry
                     partner_proc = male_proc if partner_lbl == male_lbl else fem_proc
@@ -730,7 +771,7 @@ def main() -> None:
         q = sex_qc[lbl]
         md.append(
             f"| **{lbl.title()}** | {q['expected_sex']} | {q['inferred_sex']} | "
-            f"{'PASS' if q['concordant'] else 'FAIL'} | {q['non_par_x_het']:,} | "
+            f"{'UNKNOWN' if q['concordant'] is None else 'PASS' if q['concordant'] else 'FAIL'} | {q['non_par_x_het']:,} | "
             f"{q['non_par_x_hom_hemi']:,} | {q['non_par_x_het_ratio']:.3f} | {q['y_variant_count']:,} |"
         )
 
@@ -755,6 +796,8 @@ def main() -> None:
     ])
     male_sv_bam = _sv_bam_verdict_by_gene(male_bam)
     fem_sv_bam = _sv_bam_verdict_by_gene(fem_bam)
+    only = _only_bam_partner(male_lbl, fem_lbl, male_bam, fem_bam)
+    audited_tag = f"BAM audited ({only[0]} only)" if only else "BAM audited"
     if shared_sv_only_matches:
         if male_bam or fem_bam:
             md.append(f"| Gene | {male_lbl.title()} Call(s) | {fem_lbl.title()} Call(s) | BAM Read-Depth Audit ({male_lbl.title()} / {fem_lbl.title()}) | Classification / Note |")
@@ -764,7 +807,7 @@ def main() -> None:
                 f_sv_str = "; ".join(f"{s['svtype']} {s['length_bp']:,}bp ({s['gt_or_cn']})" for s in m[f"{fem_lbl}_sv"])
                 m_b = "; ".join(male_sv_bam.get(m["gene"], ["-"]))
                 f_b = "; ".join(fem_sv_bam.get(m["gene"], ["-"]))
-                tag = "Known polymorphic/complex locus" if m["is_known_polymorphic"] else "BAM audited"
+                tag = "Known polymorphic/complex locus" if m["is_known_polymorphic"] else audited_tag
                 md.append(f"| **{m['gene']}** | {m_sv_str} | {f_sv_str} | {male_lbl.title()}: `{m_b}` / {fem_lbl.title()}: `{f_b}` | {tag}: {m['note']} |")
         else:
             md.append(f"| Gene | {male_lbl.title()} Call(s) | {fem_lbl.title()} Call(s) | Classification / Note |")
@@ -786,6 +829,13 @@ def main() -> None:
         "|---|---|---|---|---|---|---:|---|---:|",
     ])
     for r in partner_rescue_rows:
+        if r.get("not_checked"):
+            md.append(
+                f"| **{r['carrier_partner'].title()}** | **{r['gene']}** | {r['moi']} | "
+                f"`{r['carrier_variant']}` ({r['carrier_rsid']}) | {r['carrier_evidence']} | "
+                f"{r['checked_partner'].title()} | - | Not checked ({r['not_checked']}) | - |"
+            )
+            continue
         rv_str = "None"
         if r["partner_rare_coding_variants"]:
             parts = [

@@ -124,12 +124,6 @@ def test_evaluate_personal_call_fields_and_info_dp_fallback(tmp_path: Path) -> N
     assert no_qual["qc_tier"] == "MODERATE"  # DP and GQ missing
 
 
-@pytest.mark.xfail(
-    reason="Allele balance always uses AD[1]; a 0/2 call at an unsplit multi-allelic site is scored against "
-    "the wrong ALT. Inputs are bcftools-normalized (split), so this is latent; changing it would change "
-    "reported QC tiers, so it is left for the owner.",
-    strict=True,
-)
 def test_evaluate_personal_call_allele_balance_uses_called_alt(tmp_path: Path) -> None:
     rec = _single_record(tmp_path, "1\t1000\t.\tA\tG,T\t50\tPASS\t.\tGT:DP:GQ:AD\t0/2:30:99:15,0,15")
     qc = step4.evaluate_personal_call(rec)
