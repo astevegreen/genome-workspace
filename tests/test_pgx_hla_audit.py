@@ -1,7 +1,7 @@
 """Audit tests for scripts/lib/pgx.py and scripts/lib/hla_traits.py. All genotypes are synthetic.
 
 Covers parsing fixes (malformed Cyrius diplotypes, malformed HLA alleles, genes saved as null),
-pins untested branches as they stand, and marks interpretive questions for the owner as strict xfails.
+and pins untested branches as they stand.
 """
 
 from __future__ import annotations
@@ -106,9 +106,8 @@ def test_cyrius_no_call_and_filtered() -> None:
     assert interpret_cyp2d6_cyrius("NONE", "PASS")["tier"] == "INCOMPLETE"
 
 
-@pytest.mark.xfail(strict=True, reason="owner decision: an uncurated alternative call is dropped instead of flagged")
 def test_cyrius_alternative_with_uncurated_allele_is_ambiguous() -> None:
-    # '*1/*999' alone is Indeterminate, but next to a curated alternative it is silently ignored
+    # An alternative that cannot be scored keeps the whole call Indeterminate
     assert interpret_cyp2d6_cyrius("*1/*2;*1/*999", "PASS")["activity_score"] is None
 
 
@@ -168,9 +167,8 @@ def test_alt_dosage_genotype_forms() -> None:
     assert _alt_dosage({"status": "VARIANT_PRESENT", "gt": None}) is None
 
 
-@pytest.mark.xfail(strict=True, reason="owner decision: a REF call below 10x / non-PASS counts as confirmed reference outside G6PD")
 def test_low_depth_reference_is_indeterminate() -> None:
-    # The INCOMPLETE guidance says 'lacked PASS >=10x coverage', yet REF_LOW_DP rows score as 0/0
+    # The INCOMPLETE guidance says 'lacked PASS >=10x coverage', so REF_LOW_DP rows are no call
     res = _profile({"rs4244285": ("REF_LOW_DP", "0/0 (REF)")})
     assert res["CYP2C19"]["tier"] == "INCOMPLETE"
 
@@ -190,7 +188,6 @@ def test_cyp2c19_branches() -> None:
     assert _profile({"rs4244285": ("VARIANT_LOW_CONFIDENCE", "0/1")})["CYP2C19"]["tier"] == "INCOMPLETE"
 
 
-@pytest.mark.xfail(strict=True, reason="display: diplotype is string-sorted, so *2/*17 prints as *17/*2")
 def test_cyp2c19_diplotype_star_order() -> None:
     assert _profile({"rs4244285": HET, "rs12248560": HET})["CYP2C19"]["diplotype"] == "*2/*17"
 
@@ -270,7 +267,6 @@ def test_cyp2d6_vcf_fallback_and_cyrius_source() -> None:
     assert "CYP2D6" not in _profile({"rs3892097": ("NOT_COVERED", "./.")})
 
 
-@pytest.mark.xfail(strict=True, reason="lower-case Cyrius no-call is caught in interpret_cyp2d6_cyrius, not in the fallback check")
 def test_lowercase_cyrius_no_call_falls_back_to_vcf() -> None:
     res = _profile({"rs3892097": HET}, cyrius_cyp2d6={"status": "OK", "genotype": "none", "filter": "PASS"})
     assert res["CYP2D6"]["diplotype"] == "*1/*4 (partial)"
@@ -373,7 +369,22 @@ def test_b27_low_quality_note() -> None:
     assert "Low-confidence call for B*44:02" in b27["meaning"]
 
 
-@pytest.mark.xfail(strict=True, reason="wording: a low-association B27 subtype inside a tie is not marked as a tied call")
 def test_b27_tied_low_association_subtype_is_marked() -> None:
     b27 = _traits(_hla({"HLA-B": ["B*44:02,B*27:06", "B*15:01"]}))["HLA-B27"]
     assert "possible B*27:06 (tied call)" in b27["result"]
+
+
+def test_low_depth_reference_is_no_call_in_every_gene() -> None:
+    every = {rs: ("REF_LOW_DP", "0/0 (REF)") for rs in PGX_RSIDS}
+    entries = _profile(every)
+    assert entries and {e["tier"] for e in entries.values()} == {"INCOMPLETE"}
+    mt = _g6pd({"rs267606617": ("REF_LOW_DP", "0/0 (REF)")}, "F")["MT-RNR1"]
+    assert mt["tier"] == "INCOMPLETE"
+
+
+def test_g6pd_male_low_depth_exception_needs_pass() -> None:
+    rows = _markers({}, G6PD_MT_RSIDS)
+    rows[0].update(status="REF_LOW_DP", dp=7, filter="PASS")
+    assert {e["gene"]: e for e in interpret_pgx_profile(rows, sex="M")}["G6PD"]["phenotype"] == "Normal"
+    rows[0].update(dp=30, filter="LowGQX")
+    assert {e["gene"]: e for e in interpret_pgx_profile(rows, sex="M")}["G6PD"]["tier"] == "INCOMPLETE"

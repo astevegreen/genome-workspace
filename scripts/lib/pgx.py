@@ -78,7 +78,8 @@ def interpret_cyp2d6_cyrius(
         scores.append(sum(avs) if all(v is not None for v in avs) else None)
 
     valid_scores = [s for s in scores if s is not None]
-    if not valid_scores or len(set(valid_scores)) > 1:
+    # An alternative that cannot be scored could have any activity, so it makes the whole call ambiguous
+    if not valid_scores or len(valid_scores) < len(scores) or len(set(valid_scores)) > 1:
         return {
             "gene": "CYP2D6",
             "diplotype": f"{gt} (BAM Cyrius)",
@@ -121,11 +122,14 @@ def interpret_cyp2d6_cyrius(
 
 
 def _alt_dosage(row: dict[str, Any] | None) -> int | None:
-    """Return ALT allele count (0, 1, 2) for a targeted marker row, or None if not callable."""
+    """Return ALT allele count (0, 1, 2) for a targeted marker row, or None if not callable.
+
+    A reference call below 10x or not PASS (REF_LOW_DP) is no call; only G6PD looks past it (_interpret_g6pd).
+    """
     if not row:
         return None
     status = str(row.get("status") or "")
-    if status in ("NOT_COVERED", "VARIANT_LOW_CONFIDENCE"):
+    if status in ("NOT_COVERED", "VARIANT_LOW_CONFIDENCE", "REF_LOW_DP"):
         return None
     gt = normalize_gt_unphased(str(row.get("gt") or ""))
     if gt.startswith("0/0") or gt == "0":
@@ -306,7 +310,12 @@ def _interpret_g6pd(by_rs: dict[str, dict[str, Any]], sex: str) -> dict[str, Any
     rsids = list(_G6PD_DEFICIENT) + [_G6PD_A_RS]
     if not any(rs in by_rs for rs in rsids):
         return None  # markers not genotyped in this run (older targeted_markers.tsv)
-    doses = {rs: _alt_dosage(by_rs.get(rs)) for rs in rsids}
+
+    def _dose(row: dict[str, Any] | None) -> int | None:
+        # A low-depth reference row counts as 0 here; _too_shallow below decides whether it is deep enough
+        return 0 if row and str(row.get("status") or "") == "REF_LOW_DP" else _alt_dosage(row)
+
+    doses = {rs: _dose(by_rs.get(rs)) for rs in rsids}
     base = {"gene": "G6PD", "drugs": _G6PD_DRUGS}
     if any(v is None for v in doses.values()):
         return {
@@ -320,9 +329,12 @@ def _interpret_g6pd(by_rs: dict[str, dict[str, Any]], sex: str) -> dict[str, Any
     male = sex == "M"
 
     def _too_shallow(row: dict[str, Any] | None) -> bool:
-        # REF calls below 10x are indeterminate, except hemizygous male X at >= 6x (Step 4 HEMI threshold)
+        # REF calls below 10x are indeterminate, except hemizygous male X at >= 6x (Step 4 HEMI threshold);
+        # the exception is for depth only, so a non-PASS call stays indeterminate
         if not row or str(row.get("status") or "") != "REF_LOW_DP":
             return False
+        if str(row.get("filter") or "PASS") != "PASS":
+            return True
         try:
             dp = float(row.get("dp"))
         except (TypeError, ValueError):
@@ -465,7 +477,7 @@ def interpret_pgx_profile(
         alleles = (lof_alleles + inc_alleles)[:2]
         while len(alleles) < 2:
             alleles.insert(0, "*1")
-        dip = "/".join(sorted(alleles))
+        dip = "/".join(sorted(alleles, key=lambda a: int(a[1:])))  # star-number order: *2/*17, not *17/*2
         n_lof = len(lof_alleles)
         n_inc = len(inc_alleles)
         if n_lof >= 2:
@@ -807,7 +819,7 @@ def interpret_pgx_profile(
     cyrius_resolved = (
         cyrius_cyp2d6
         and cyrius_cyp2d6.get("status") == "OK"
-        and str(cyrius_cyp2d6.get("genotype") or "").strip() not in ("", "None", "No_call", ".")
+        and str(cyrius_cyp2d6.get("genotype") or "").strip().lower() not in ("", "none", "no_call", ".")
         and str(cyrius_cyp2d6.get("filter") or "").strip().upper() == "PASS"
     )
     if cyrius_resolved:

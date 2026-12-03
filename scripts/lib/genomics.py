@@ -115,14 +115,12 @@ def read_sample_sex(samples_tsv: Path, sample_label: str) -> str:
 
 
 def normalize_gt_unphased(gt_str: str) -> str:
-    """Normalize phased genotypes (e.g. '1|0' -> '0/1', '1|1' -> '1/1') for diplotype lookup."""
-    s = (gt_str or "").strip()
-    if "|" not in s:
-        return s
-    parts = s.split("|")
+    """Normalize a genotype's separator and allele order ('1|0' and '1/0' -> '0/1') for diplotype lookup."""
+    s = (gt_str or "").strip().replace("|", "/")
+    parts = s.split("/")
     if len(parts) == 2 and all(p.isdigit() for p in parts):
         return "/".join(sorted(parts, key=int))
-    return s.replace("|", "/")
+    return s
 
 
 def derive_apoe_diplotype(gt_429: str, gt_741: str) -> str:
