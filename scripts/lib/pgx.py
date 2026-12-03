@@ -129,7 +129,7 @@ def _alt_dosage(row: dict[str, Any] | None) -> int | None:
     if not row:
         return None
     status = str(row.get("status") or "")
-    if status in ("NOT_COVERED", "VARIANT_LOW_CONFIDENCE", "REF_LOW_DP"):
+    if status in ("NOT_COVERED", "DIFFERENT_ALT", "VARIANT_LOW_CONFIDENCE", "REF_LOW_DP"):
         return None
     gt = normalize_gt_unphased(str(row.get("gt") or ""))
     if gt.startswith("0/0") or gt == "0":
@@ -140,6 +140,21 @@ def _alt_dosage(row: dict[str, Any] | None) -> int | None:
     if gt == "1/1":
         return 2
     return None
+
+
+def _no_call_entry(
+    gene: str, drugs: str, by_rs: dict[str, dict[str, Any]], rsids: tuple[str, ...], diplotype: str = "Indeterminate", note: str = ""
+) -> dict[str, Any]:
+    """Card row for a gene whose marker(s) gave no usable call, naming each marker and its Step 7 status."""
+    missing = [f"{rs} ({(by_rs.get(rs) or {}).get('status') or 'not genotyped'})" for rs in rsids if _alt_dosage(by_rs.get(rs)) is None]
+    return {
+        "gene": gene,
+        "diplotype": diplotype,
+        "phenotype": "Indeterminate",
+        "tier": "INCOMPLETE",
+        "drugs": drugs,
+        "guidance": f"No usable call at {', '.join(missing)}; confirm clinically if prescribing.{note}",
+    }
 
 
 def _ab_value(row: dict[str, Any] | None) -> float | None:
@@ -582,7 +597,9 @@ def interpret_pgx_profile(
         })
 
     d_vk = _d("rs9923231")
-    if d_vk is not None:
+    if d_vk is None:
+        results.append(_no_call_entry("VKORC1", "Warfarin", by_rs, ("rs9923231",)))
+    else:
         if d_vk == 2:
             vk_dip, vk_ph, vk_t, vk_n = "A/A (-1639 T/T fwd)", "High Warfarin Sensitivity", "ACTIONABLE", "Requires substantially lower warfarin dose (~40-50% reduction; use CPIC/IWPC warfarin dosing algorithm with CYP2C9)."
         elif d_vk == 1:
@@ -599,7 +616,9 @@ def interpret_pgx_profile(
         })
 
     d_4f2 = _d("rs2108622")
-    if d_4f2 is not None:
+    if d_4f2 is None:
+        results.append(_no_call_entry("CYP4F2", "Warfarin", by_rs, ("rs2108622",)))
+    else:
         if d_4f2 >= 1:
             f_dip = "*3/*3" if d_4f2 == 2 else "*1/*3"
             results.append({
@@ -697,7 +716,9 @@ def interpret_pgx_profile(
 
     # 6. NUDT15 (*3)
     d_nudt = _d("rs116855232")
-    if d_nudt is not None:
+    if d_nudt is None:
+        results.append(_no_call_entry("NUDT15", "Thiopurines (azathioprine, 6-MP, thioguanine)", by_rs, ("rs116855232",)))
+    else:
         if d_nudt == 2:
             results.append({
                 "gene": "NUDT15", "diplotype": "*3/*3", "phenotype": "Poor Metabolizer (PM)",
@@ -719,7 +740,9 @@ def interpret_pgx_profile(
 
     # 7. CYP3A5 (*3)
     d_3a5 = _d("rs776746")
-    if d_3a5 is not None:
+    if d_3a5 is None:
+        results.append(_no_call_entry("CYP3A5", "Tacrolimus", by_rs, ("rs776746",)))
+    else:
         if d_3a5 == 2:
             results.append({
                 "gene": "CYP3A5", "diplotype": "*3/*3", "phenotype": "Poor Metabolizer (Non-Expressor)",
@@ -741,7 +764,9 @@ def interpret_pgx_profile(
 
     # 8. CYP2B6 (*9/*6 c.516G>T)
     d_2b6 = _d("rs3745274")
-    if d_2b6 is not None:
+    if d_2b6 is None:
+        results.append(_no_call_entry("CYP2B6", "Efavirenz, methadone", by_rs, ("rs3745274",)))
+    else:
         if d_2b6 == 2:
             results.append({
                 "gene": "CYP2B6", "diplotype": "*6/*6 (or *9/*9; c.516T/T)", "phenotype": "Poor Metabolizer (PM)",
@@ -790,9 +815,17 @@ def interpret_pgx_profile(
                 "guidance": "Negative for *6; clinical test needed to rule out *28 TA-repeat before irinotecan/atazanavir." + ta_note,
             })
 
+    else:
+        results.append(_no_call_entry("UGT1A1", "Irinotecan, atazanavir", by_rs, ("rs4148323",), note=ta_note))
+
     # 10. BCHE (Succinylcholine / mivacurium)
     bk, ba = _d("rs1803274"), _d("rs1799807")
-    if None not in (bk, ba):
+    if None in (bk, ba):
+        # The copies that were called stay visible: an A-variant matters whatever the K-variant turns out to be
+        shown = " / ".join(f"{name}({'no call' if n is None else n})" for name, n in (("A-var", ba), ("K-var", bk)))
+        results.append(_no_call_entry("BCHE", "Succinylcholine, mivacurium", by_rs, ("rs1803274", "rs1799807"),
+                                      diplotype=f"Indeterminate: {shown}"))
+    else:
         if ba >= 2 or (ba >= 1 and bk >= 1):
             results.append({
                 "gene": "BCHE", "diplotype": f"A-var({ba}) / K-var({bk})",
@@ -853,6 +886,10 @@ def interpret_pgx_profile(
                     "drugs": "Codeine, tramadol, tamoxifen, TCAs, SSRIs, ondansetron",
                     "guidance": f"Negative for *4{cyrius_note or ', but standard VCFs cannot detect *5 whole-gene deletion, duplications (UM), or CYP2D7 hybrids'}.",
                 })
+
+        else:
+            results.append(_no_call_entry("CYP2D6", "Codeine, tramadol, tamoxifen, TCAs, SSRIs, ondansetron", by_rs,
+                                          ("rs3892097",), note=cyrius_note))
 
     # 12. G6PD (X-linked) and 13. MT-RNR1 (mitochondrial)
     for entry in (_interpret_g6pd(by_rs, (sex or "").strip().upper()), _interpret_mt_rnr1(by_rs)):

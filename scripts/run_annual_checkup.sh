@@ -39,6 +39,7 @@ MALE_LABEL=""
 FEMALE_LABEL=""
 LABELS=()
 FAILED=()
+COUPLE_FAILED=()  # --run-failed options for Step 8
 # '|| [[ -n ... ]]': read fails on a last line without a newline, which would silently drop that sample
 while IFS=$'\t' read -r label sample_id sex _rest || [[ -n "${label}" ]]; do
   label="${label%$'\r'}"
@@ -48,6 +49,7 @@ while IFS=$'\t' read -r label sample_id sex _rest || [[ -n "${label}" ]]; do
   if ! bash scripts/run_sample.sh "${label}" < /dev/null; then
     echo "[${label}] run_sample.sh failed; continuing. Reports for ${label} may be from an earlier run." >&2
     FAILED+=("${label}")
+    COUPLE_FAILED+=(--run-failed "${label}")
   fi
   LABELS+=("${label}")
   if [[ "${sex}" == "M" && -z "${MALE_LABEL}" ]]; then
@@ -60,7 +62,7 @@ done < "${SAMPLES_TSV}"
 if [[ -n "${MALE_LABEL}" && -n "${FEMALE_LABEL}" ]]; then
   echo "============================================================"
   echo "Step B: Running Joint Couple Screening (${MALE_LABEL} + ${FEMALE_LABEL})..."
-  if ! .venv-wsl/bin/python scripts/08_couple_carrier_screen.py --male "${MALE_LABEL}" --female "${FEMALE_LABEL}"; then
+  if ! .venv-wsl/bin/python scripts/08_couple_carrier_screen.py --male "${MALE_LABEL}" --female "${FEMALE_LABEL}" "${COUPLE_FAILED[@]}"; then
     echo "Step 8 failed; continuing. The couple reports may be from an earlier run." >&2
     FAILED+=("couple screening (Step 8)")
   fi
@@ -69,7 +71,11 @@ fi
 echo "============================================================"
 echo "Step C: Annual snapshot and 'what changed since the last run' report (Step 13)..."
 for label in "${LABELS[@]}"; do
-  .venv-wsl/bin/python scripts/13_annual_snapshot.py --sample "${label}" || echo "[${label}] Step 13 failed; the other reports are unaffected."
+  RUN_FAILED=""
+  for failed in "${FAILED[@]}"; do
+    [[ "${failed}" == "${label}" ]] && RUN_FAILED="--run-failed"
+  done
+  .venv-wsl/bin/python scripts/13_annual_snapshot.py --sample "${label}" ${RUN_FAILED:+"${RUN_FAILED}"} || echo "[${label}] Step 13 failed; the other reports are unaffected."
 done
 
 # Last, so the PDFs include the couple reports and Step 13's changes_since_last_run.md

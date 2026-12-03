@@ -241,6 +241,19 @@ def _only_bam_partner(
     return names if male_bam else names[::-1]
 
 
+def _failed_run_note(failed_runs: list[str] | None) -> list[str]:
+    """Report lines saying whose run failed (run_annual_checkup.sh passes the labels), or nothing."""
+    if not failed_runs:
+        return []
+    names = " and ".join(lbl.title() for lbl in failed_runs)
+    return ["", f"> **Pipeline run failed:** the latest run for {names} did not finish cleanly, so the results for {names} "
+                "may come from an earlier run."]
+
+
+def _no_bam_note(partner: str) -> str:
+    return f"**{partner}** has no BAM results, so still needs the *FMR1* and *SMN1* tests."
+
+
 def _repeat_no_calls(eh: dict[str, Any]) -> str:
     """'; no call (not assessed): HTT, ...' for loci ExpansionHunter could not genotype, else ''."""
     loci = [r["locus"] for r in eh.get("no_call") or []]
@@ -263,6 +276,7 @@ def render_plain_language_summary(
     tm_merged: pd.DataFrame,
     male_bam: dict[str, Any] | None = None,
     fem_bam: dict[str, Any] | None = None,
+    failed_runs: list[str] | None = None,
 ) -> str:
     """Auto-generate a clear, jargon-light summary synced to the live pipeline outputs."""
     m_name, f_name = male_lbl.title(), fem_lbl.title()
@@ -270,7 +284,10 @@ def render_plain_language_summary(
 
     def _gt(rsid: str, who: str) -> str:
         r = tm_by_rs.get(rsid)
-        return str(r[f"gt_{who}"]) if r is not None else "N/A"
+        if r is None:
+            return "N/A"
+        # As in Step 7: a low-depth reference call is no call for APOE
+        return "./." if r.get(f"status_{who}") == "REF_LOW_DP" else str(r[f"gt_{who}"])
 
     m_apoe = derive_apoe_diplotype(_gt("rs429358", male_lbl), _gt("rs7412", male_lbl))
     f_apoe = derive_apoe_diplotype(_gt("rs429358", fem_lbl), _gt("rs7412", fem_lbl))
@@ -290,6 +307,7 @@ def render_plain_language_summary(
         "> **Medical Disclaimer:** This is a research-grade bioinformatics summary prepared for personal education and discussion with a healthcare provider. "
         "It is **not** a clinical diagnostic test. Before making reproductive or medical decisions, any findings—and especially the known blind spots of standard "
         "short-read whole-genome sequencing listed in Section 6—should be confirmed through a CLIA-certified clinical laboratory and reviewed with a physician or board-certified genetic counselor.",
+        *_failed_run_note(failed_runs),
         "",
         "---",
         "",
@@ -307,7 +325,7 @@ def render_plain_language_summary(
     run_on = f"{only[0]}'s 30x WGS alignment only (no BAM results for {only[1]})" if only else "both 30x WGS alignments"
     audited = f"only {only[0]}'s calls have been audited" if only else "all have now been audited"
     bam_exec_note = (
-        "5. **BAM-Resolved Blind Spots & Remaining Clinical Follow-Up:** Specialized BAM callers (**ExpansionHunter**, **SMNCopyNumberCaller**, **Cyrius**) have now been run on " + run_on + " for **Fragile X (*FMR1*)**, **SMA (*SMN1*/*SMN2*)**, **repeat expansions**, and **full *CYP2D6* star alleles/CNVs/hybrids** (see Section 3 & Section 5). Three high-homology blind spots still require a clinical carrier panel (**Alpha-Thalassemia**, **CAH**, and **Gaucher**), and any BAM-based reproductive/PGx finding should still be confirmed clinically."
+        "5. **BAM-Resolved Blind Spots & Remaining Clinical Follow-Up:** Specialized BAM callers (**ExpansionHunter**, **SMNCopyNumberCaller**, **Cyrius**) have now been run on " + run_on + " for **Fragile X (*FMR1*)**, **SMA (*SMN1*/*SMN2*)**, **repeat expansions**, and **full *CYP2D6* star alleles/CNVs/hybrids** (see Section 3 & Section 5). Three high-homology blind spots still require a clinical carrier panel (**Alpha-Thalassemia**, **CAH**, and **Gaucher**), and any BAM-based reproductive/PGx finding should still be confirmed clinically." + (f" {_no_bam_note(only[1])}" if only else "")
         if has_bam
         else "5. **Recommended Clinical Follow-Up:** Even 30x whole-genome sequencing has five well-known short-read blind spots (**Fragile X**, **SMA**, **Alpha-Thalassemia**, **CAH**, and **Gaucher**). Standard clinical carrier screening covers these gaps; uploading BAM/CRAM alignment files in the future will also unlock local callers for several of them."
     )
@@ -495,6 +513,7 @@ def render_plain_language_summary(
             "(absent DQ2/DQ8 makes celiac disease very unlikely). Details: each `bam_blind_spots_report.md`, section 7._",
             "",
             "### Still Unscreened by Short-Read 30x WGS (Recommend Clinical Carrier Panel)",
+            *([f"- {_no_bam_note(only[1])}"] if only else []),
             "- **Alpha-Thalassemia (*HBA1/HBA2*):** Common 3.7 kb / 4.2 kb deletions — clinical test recommended for **both partners**.",
             "- **Congenital Adrenal Hyperplasia (*CYP21A2*) & Gaucher Disease (*GBA1*):** Pseudogene homology interferes with short-read calling — clinical panel recommended for **both partners**.",
             "- **Clinical Confirmation:** Even with BAM-based *FMR1*, *SMN1*, and *CYP2D6* callers, standard CLIA-certified carrier screening / PGx testing is recommended prior to reproductive or medication changes.",
@@ -529,9 +548,12 @@ def main() -> None:
         action="store_true",
         help="Re-render couple reports from existing couple_carrier_screen.json + fresh BAM blind-spot JSONs (when data/processed VCFs are not present).",
     )
+    parser.add_argument("--run-failed", action="append", default=[], metavar="LABEL",
+                        help="This partner's run_sample.sh failed: the reports say their results may be from an earlier run (repeatable)")
     args = parser.parse_args()
 
     male_lbl, fem_lbl = args.male, args.female
+    failed_runs = [lbl for lbl in (male_lbl, fem_lbl) if lbl in args.run_failed]
     out_dir = REPO_ROOT / "results" / "reports" / "couple"
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -553,6 +575,7 @@ def main() -> None:
         prev = json.loads(existing_json.read_text(encoding="utf-8"))
         ref_meta = prev["reference_metadata"]
         import datetime as _dt
+        failed_runs = failed_runs or prev.get("failed_runs", [])  # a re-render keeps the note: the data is the same
         ref_meta["run_date"] = _dt.date.today().isoformat()
         sex_qc = prev["sex_qc"]
         shared_clinical_matches = prev["shared_clinical_matches"]
@@ -725,8 +748,8 @@ def main() -> None:
         # 5. Side-by-side canonical markers
         male_tm = pd.read_csv(male_rep / "targeted_markers.tsv", sep="\t")
         fem_tm = pd.read_csv(fem_rep / "targeted_markers.tsv", sep="\t")
-        tm_merged = male_tm[["category", "gene", "rsid", "locus", "description", "gt", "dp"]].merge(
-            fem_tm[["rsid", "gt", "dp"]], on="rsid", suffixes=(f"_{male_lbl}", f"_{fem_lbl}")
+        tm_merged = male_tm[["category", "gene", "rsid", "locus", "description", "gt", "dp", "status"]].merge(
+            fem_tm[["rsid", "gt", "dp", "status"]], on="rsid", suffixes=(f"_{male_lbl}", f"_{fem_lbl}")
         )
 
         pd.DataFrame(partner_rescue_rows).drop(columns=["partner_rare_coding_variants"], errors="ignore").to_csv(
@@ -736,6 +759,7 @@ def main() -> None:
 
     payload = {
         "reference_metadata": ref_meta,
+        "failed_runs": failed_runs,
         "sex_qc": sex_qc,
         "shared_clinical_matches": shared_clinical_matches,
         "shared_sv_only_matches": shared_sv_only_matches,
@@ -762,6 +786,7 @@ def main() -> None:
         "It is **not** a clinical reproductive carrier screening test. Before making reproductive decisions, any findings—and especially "
         "short-read WGS blind spots (*FMR1*, *SMN1*, *HBA1/HBA2*, *CYP21A2*, *GBA1*)—must be evaluated via a CLIA-certified clinical carrier "
         "screening panel and a board-certified genetic counselor.",
+        *_failed_run_note(failed_runs),
         "",
         "## 1. Sample & Sex-Chromosome Concordance QC",
         "| Partner | Expected Sex | Inferred Sex | Concordant | Non-PAR X Het | Non-PAR X Hom/Hemi | X Het Ratio | Y Variants |",
@@ -987,6 +1012,7 @@ def main() -> None:
             f"| ***CYP2D6* Star Alleles / CNVs / Hybrids** | {_cyp_cell(male_bam)} | {_cyp_cell(fem_bam)} |",
             "",
             "## 9. Remaining Reproductive Blind-Spot Checklist (Not Cleared by Short-Read 30x WGS)",
+            *([f"- {_no_bam_note(only[1])}"] if only else []),
             "- **Both Partners *HBA1 / HBA2* (Alpha-Thalassemia):** 3.7 kb / 4.2 kb deletions.",
             "- **Both Partners *CYP21A2* (Congenital Adrenal Hyperplasia)** and ***GBA1* (Gaucher Disease):** Pseudogene homology interferes with short-read calling.",
             "- **Clinical Confirmation Note:** *FMR1*, *SMN1*, and *CYP2D6* were screened via research-grade BAM callers (`ExpansionHunter`, `SMNCopyNumberCaller`, `Cyrius`); confirm via a CLIA-certified clinical panel before reproductive or prescribing decisions.",
@@ -1021,6 +1047,7 @@ def main() -> None:
         tm_merged=tm_merged,
         male_bam=male_bam,
         fem_bam=fem_bam,
+        failed_runs=failed_runs,
     )
     plain_path = out_dir / "plain_language_summary.md"
     plain_path.write_text(plain_md, encoding="utf-8")

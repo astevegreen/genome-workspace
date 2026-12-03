@@ -289,7 +289,9 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
 15. [x] **G7: merge Dependabot #12 (setup-uv 7.6.0 to 10.4.0).** Squash-merged 2 Dec 2026 as c27a419. The release
     notes for 8, 9 and 10 break nothing in `ci.yml`, and CI passed on the PR and on `main`. The owner waived the rail
     audit for this PR.
-16. [ ] **Owner questions from the approved batch (2 Dec), PRs #44-#49.** The recommendation leads each item.
+16. [x] **Owner questions from the approved batch (2 Dec), PRs #44-#49.** The recommendation leads each item.
+    **Decided** (Owner, 3 Dec: "Approve all recommendations"). Done (#51): the SMN texts stay, the new marker status is
+    `DIFFERENT_ALT`, and Step 8's APOE line follows the same low-depth rule as Step 7's.
     - Give genes without an "Indeterminate" row (VKORC1, CYP4F2, NUDT15, CYP3A5, CYP2B6, BCHE, UGT1A1 and the CYP2D6
       `*4` fallback) one: a low-coverage no-call now leaves the gene off the medication card. This is new wording.
     - Treat a `REF_LOW_DP` APOE marker as no call in Step 7's diplotype: it still reads `0/0 (REF)`, so low coverage

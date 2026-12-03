@@ -251,6 +251,26 @@ def _dict_changes(section: str, old: dict[str, dict], new: dict[str, dict], fiel
     return rows
 
 
+_RUN_FAILED_NOTE = ("> **Pipeline run failed:** the latest run for this sample did not finish cleanly, so these results may "
+                    "come from an earlier run.")
+
+# Medication-card and PharmCAT genes whose result rests on Step 10's BAM calls
+_BAM_GENES = {"HLA-A", "HLA-B", "CYP2D6"}
+
+
+def _explain_removed(rows: list[dict[str, str]], meta: dict[str, Any]) -> list[dict[str, str]]:
+    """Say why a row is missing when this run withheld the BAM results or had no PharmCAT result."""
+    identity_failed = meta.get("identity_qc") == "FAIL"
+    for r in rows:
+        if r["note"] != "removed":
+            continue
+        if r["section"] == "pharmcat" and meta.get("pharmcat_failed"):
+            r["note"] = "not available this run: Step 11 failed"
+        elif identity_failed and (r["section"] == "hla" or r["key"] in _BAM_GENES):
+            r["note"] = "not available this run: sample identity QC failed"
+    return rows
+
+
 Lookup = Callable[[str], dict[str, Any]]
 
 
@@ -305,6 +325,7 @@ def diff_snapshots(old: dict[str, Any], new: dict[str, Any], lookup: Lookup | No
                           ("genotype", "tier"))
     rows += _dict_changes("pharmcat", old.get("pharmcat", {}), new.get("pharmcat", {}),
                           ("diplotype", "phenotype"))
+    _explain_removed(rows, new.get("meta", {}))
 
     dir_order = {"up": 0, "lateral": 1, "down": 2, "": 3}
     rows.sort(key=lambda r: (SECTION_ORDER.index(r["section"]), dir_order.get(r["direction"], 3), r["gene"], r["key"]))
@@ -324,6 +345,7 @@ def render_changes_report(label: str, old: dict[str, Any] | None, new: dict[str,
         md += [
             f"**This run:** {new['run_date']} (ClinVar {nm.get('clinvar_date', '?')})",
             "",
+            *([_RUN_FAILED_NOTE, ""] if nm.get("run_failed") else []),
             "This is the first snapshot for this sample, so there is nothing to compare yet. Next year's run will list "
             f"ClinVar reclassifications of the {len(new.get('variants', {}))} tracked variants (P/LP, conflicting and "
             "VUS), new or dropped findings, and medication-card, HLA and PharmCAT changes.",
@@ -343,6 +365,8 @@ def render_changes_report(label: str, old: dict[str, Any] | None, new: dict[str,
         f"| Tracked variants (P/LP, conflicting, VUS) | {len(old.get('variants', {}))} | {len(new.get('variants', {}))} |",
         "",
     ]
+    if nm.get("run_failed"):
+        md += [_RUN_FAILED_NOTE, ""]
     if om.get("clinvar_date") and om.get("clinvar_date") == nm.get("clinvar_date"):
         md += ["> ClinVar was not refreshed between these runs, so no reclassifications are expected. "
                "Run `bash scripts/run_annual_checkup.sh --refresh-refs` for the annual comparison.", ""]

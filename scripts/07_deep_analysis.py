@@ -274,6 +274,12 @@ def _is_reference_record(rec: pysam.VariantRecord, sample: Any) -> bool:
     return not any(a for a in gt)
 
 
+def _calls_another_alt(rec: pysam.VariantRecord, sample: Any) -> bool:
+    """True when the genotype holds a real ALT allele; a symbolic one (<NON_REF>) says nothing about the base."""
+    alts = rec.alts or ()
+    return any(a and a <= len(alts) and not alts[a - 1].startswith("<") and alts[a - 1] != "." for a in sample.get("GT") or ())
+
+
 def run_targeted_marker_genotyping(
     gvcf_path: Path,
     norm_vcf_path: Path,
@@ -328,12 +334,14 @@ def run_targeted_marker_genotyping(
                 best_pass_dp = None
                 best_any_dp = None
                 best_any_flt = "NO_CALL"
+                other_alt = False
                 for rec in gvcf_recs:
                     r_start = rec.pos
                     r_end = rec.stop or rec.info.get("END") or rec.pos
                     if r_start <= pos <= r_end:
                         sample = next(iter(rec.samples.values()))
                         if not _is_reference_record(rec, sample):
+                            other_alt = other_alt or _calls_another_alt(rec, sample)
                             continue
                         d = record_effective_min_dp(rec, sample)
                         is_pass = record_is_pass(rec)
@@ -350,12 +358,12 @@ def run_targeted_marker_genotyping(
                     flt = best_any_flt
                 if dp is None:
                     gt_str = "./."
-                    status = "NOT_COVERED"
+                    status = "DIFFERENT_ALT" if other_alt else "NOT_COVERED"
                 elif dp < 10 or flt != "PASS":
                     status = "REF_LOW_DP"
 
             if rsid in ("rs429358", "rs7412"):
-                apoe_gts[rsid] = gt_str
+                apoe_gts[rsid] = "./." if status == "REF_LOW_DP" else gt_str
 
             rows.append({
                 "category": category,

@@ -28,7 +28,8 @@ What this does automatically:
 5. **`scripts/12_render_pdfs.py`** — Renders every report `.md` to PDF, including the couple and Step 13 reports.
 
 A sample whose run fails (a Step 3 failure included) doesn't stop the other samples or steps 3-5. The script then names
-what failed and exits 1 at the end; that sample's reports may be from an earlier run.
+what failed and exits 1 at the end. That sample's reports may be from an earlier run, and the couple and Step 13 reports
+say so.
 
 ## 2. Running Individual Steps
 
@@ -140,7 +141,8 @@ from <label>/<file>.md" line, so a stale copy is easy to spot.
 
 `run_annual_checkup.sh` ends each year by writing one snapshot per sample to `data/snapshots/<label>/<run_date>.json`
 (gitignored under `data/`; back this folder up, since it is the only record of earlier years). A snapshot holds:
-- run metadata: ClinVar release date, GenCC download date, PharmCAT version, pipeline git commit, identity QC status;
+- run metadata: ClinVar release date, GenCC download date, PharmCAT version, pipeline git commit, identity QC status,
+  and whether the sample's run or Step 11 failed;
 - every carried variant that ClinVar classes P, LP, P/LP, conflicting or VUS at the time, found by looking the
   sample's normalized VCF up in the full ClinVar (not only Step 4's clinical subset), with VariationID, class,
   review status and stars, gene, condition, genotype and call QC (Step 4/5 QC tier and artifact flag when present);
@@ -157,7 +159,8 @@ It then diffs the snapshot against the latest earlier one and writes
   and VCF are checked, so it reads as a downgrade (e.g. now likely benign), "no longer in ClinVar", or "not called";
 - review-status (star) changes without a class change;
 - new or dropped loss-of-function candidates;
-- medication-card, HLA and PharmCAT changes.
+- medication-card, HLA and PharmCAT changes. A result missing because the identity QC or Step 11 failed says so instead of
+  "removed".
 
 With a single snapshot the report says there is nothing to compare yet. If ClinVar was not refreshed between the two
 runs, the report says so. A snapshot is written once per run date (`--force` overwrites it). Two snapshot files can
