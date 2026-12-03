@@ -56,6 +56,7 @@ touch "${@: -1}.tbi"
 STUB_RUN_SAMPLE = """#!/usr/bin/env bash
 cat > /dev/null
 echo "run_sample.sh $*" >> "${STEP_LOG}"
+[[ "$1" != "${FAIL_SAMPLE:-}" ]]
 """
 
 STUB_SETUP_REFERENCES = """#!/usr/bin/env bash
@@ -164,6 +165,21 @@ def test_run_sample_steps_11_and_12_failures_are_not_fatal(tree):
     assert "Step 11 failed" in proc.stdout and "Step 12 failed" in proc.stdout
 
 
+def test_run_sample_steps_9_and_10_failures_are_not_fatal(tree):
+    _with_bam_and_prs(tree)
+    proc = _run(tree, "run_sample.sh", "synth_a", fail="09 10")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert _steps(tree) == ["03", "04", "05", "07", "09", "10", "11", "12"]
+    assert "Step 9 failed" in proc.stdout and "Step 10 failed" in proc.stdout
+
+
+def test_run_sample_rejects_an_unknown_option(tree):
+    proc = _run(tree, "run_sample.sh", "synth_a", "--force_norm")
+    assert proc.returncode == 1 and "Unknown option: --force_norm" in proc.stderr
+    assert _steps(tree) == []
+    assert _run(tree, "run_sample.sh", "synth_a", "--force-norm").returncode == 0
+
+
 def test_run_sample_stops_when_a_core_step_fails(tree):
     proc = _run(tree, "run_sample.sh", "synth_a", fail="05")
     assert proc.returncode != 0
@@ -237,6 +253,63 @@ def test_annual_checkup_steps_12_and_13_failures_are_not_fatal(annual):
     assert sum(line.startswith("13_annual_snapshot.py") for line in _log(annual)) == 2
     assert _log(annual)[-1] == "12_render_pdfs.py "
     assert "Annual checkup complete" in proc.stdout
+
+
+def test_annual_checkup_runs_everything_after_a_failed_sample_and_exits_1(annual):
+    annual["env"]["FAIL_SAMPLE"] = "synth_a"
+    proc = _run(annual, "run_annual_checkup.sh", fail="08")
+    assert proc.returncode == 1
+    assert [line.split(".")[0] for line in _log(annual)] == [
+        "setup_references", "run_sample", "run_sample", "08_couple_carrier_screen",
+        "13_annual_snapshot", "13_annual_snapshot", "12_render_pdfs",
+    ]
+    assert "  - synth_a\n" in proc.stderr and "  - synth_b" not in proc.stderr
+    assert "  - couple screening (Step 8)" in proc.stderr
+    assert "Annual checkup complete" not in proc.stdout
+
+
+# ---------------------------------------------------------------- setup_references.sh
+
+FAKE_CURL = """#!/usr/bin/env bash
+# Writes "new" to the -o file ("0000" for an .md5 URL); fails after a partial write when the URL holds $FAIL_URL
+out=""; prev=""
+for a in "$@"; do [[ "${prev}" == -o ]] && out="${a}"; prev="${a}"; done
+url="${@: -1}"
+if [[ -n "${FAIL_URL:-}" && "${url}" == *"${FAIL_URL}"* ]]; then echo part > "${out}"; exit 18; fi
+if [[ "${url}" == *.md5 ]]; then echo "0000  clinvar.vcf.gz" > "${out}"; else echo new > "${out}"; fi
+"""
+
+
+@pytest.fixture
+def refs(tree):
+    """Every reference in place except GenCC, so only the parts under test download anything."""
+    shutil.copy(SCRIPTS / "setup_references.sh", tree["root"] / "scripts" / "setup_references.sh")
+    _exe(tree["raw"].parent / "stub bin" / "curl", FAKE_CURL)
+    ref = tree["root"] / "data" / "reference"
+    ref.mkdir(parents=True)
+    for name in ("GRCh38.primary_assembly.fa.bgz", "GRCh38.primary_assembly.fa.bgz.fai",
+                 "gencode.v46.basic.annotation.gtf.gz", "gencode.v46.cds.nochr.bed.gz", "gencode.v46.cds.nochr.bed.gz.tbi",
+                 "clinvar_GRCh38.vcf.gz", "clinvar_GRCh38.vcf.gz.tbi", "clinvar_GRCh38.norm.vcf.gz",
+                 "clinvar_GRCh38.norm.vcf.gz.tbi", "clinvar_clinical.norm.vcf.gz", "clinvar_clinical.norm.vcf.gz.tbi"):
+        (ref / name).write_text("old", encoding="utf-8")
+    return ref
+
+
+def test_setup_references_failed_clinvar_refresh_keeps_the_current_release(tree, refs):
+    proc = _run(tree, "setup_references.sh", "--refresh")
+    assert proc.returncode == 1 and "MD5 mismatch" in proc.stderr
+    assert all(p.read_text(encoding="utf-8") == "old" for p in refs.glob("clinvar*"))
+    assert not list(refs.glob("*.part"))
+
+
+def test_setup_references_broken_download_is_never_taken_for_a_finished_one(tree, refs):
+    tree["env"]["FAIL_URL"] = "thegencc"
+    assert _run(tree, "setup_references.sh").returncode != 0
+    assert not (refs / "gencc_submissions.tsv").exists()
+    del tree["env"]["FAIL_URL"]
+    proc = _run(tree, "setup_references.sh")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert (refs / "gencc_submissions.tsv").read_text(encoding="utf-8") == "new\n" and not list(refs.glob("*.part"))
 
 
 # ---------------------------------------------------------------- bam_to_cram.sh

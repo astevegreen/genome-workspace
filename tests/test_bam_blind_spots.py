@@ -784,8 +784,9 @@ def test_refresh_pgx_card_with_bam(step10, tmp_path: Path, monkeypatch) -> None:
 
     (rep / "targeted_markers.tsv").write_text("gene\trsid\tgt\nG\trs1\t0/1\n", encoding="utf-8")
     off = {"status": "TOOL_NOT_FOUND"}
-    step10.refresh_pgx_card_with_bam("t", rep, off, off, "F", {"status": "ERROR"})  # no BAM call at all
-    assert not (rep / "pgx_medication_card.md").exists()
+    step10.refresh_pgx_card_with_bam("t", rep, off, off, "F", {"status": "ERROR"})  # no BAM call: last run's leave the card
+    assert (rep / "pgx_medication_card.md").read_text(encoding="utf-8") == "card t 1\n"
+    (rep / "pgx_medication_card.md").unlink()
 
     ugt = {"status": "LOW_DEPTH", "counts": {}}
     step10.refresh_pgx_card_with_bam("t", rep, off, off, "F", ugt)  # UGT1A1 counts alone are enough

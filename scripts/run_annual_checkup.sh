@@ -7,6 +7,7 @@ set -euo pipefail
 #   3. Runs joint couple screening + auto-generates plain_language_summary.md
 #   4. Writes each sample's annual snapshot (data/snapshots/<label>/<date>.json) and changes_since_last_run.md (Step 13)
 #   5. Renders every report .md to PDF (Step 12)
+# A sample whose run fails doesn't stop the others or steps 3-5; the script then exits 1 at the end and names it.
 #
 # Usage:
 #   bash scripts/run_annual_checkup.sh                 # Re-run with current local references
@@ -37,13 +38,17 @@ bash scripts/setup_references.sh ${REFRESH_FLAG:+"${REFRESH_FLAG}"}
 MALE_LABEL=""
 FEMALE_LABEL=""
 LABELS=()
+FAILED=()
 # '|| [[ -n ... ]]': read fails on a last line without a newline, which would silently drop that sample
 while IFS=$'\t' read -r label sample_id sex _rest || [[ -n "${label}" ]]; do
   label="${label%$'\r'}"
   sex="${sex%$'\r'}"
   [[ -z "${label}" || "${label}" == "label" ]] && continue
   # </dev/null: a tool inside run_sample.sh otherwise reads the rest of samples.tsv from stdin and ends this loop
-  bash scripts/run_sample.sh "${label}" < /dev/null
+  if ! bash scripts/run_sample.sh "${label}" < /dev/null; then
+    echo "[${label}] run_sample.sh failed; continuing. Reports for ${label} may be from an earlier run." >&2
+    FAILED+=("${label}")
+  fi
   LABELS+=("${label}")
   if [[ "${sex}" == "M" && -z "${MALE_LABEL}" ]]; then
     MALE_LABEL="${label}"
@@ -55,7 +60,10 @@ done < "${SAMPLES_TSV}"
 if [[ -n "${MALE_LABEL}" && -n "${FEMALE_LABEL}" ]]; then
   echo "============================================================"
   echo "Step B: Running Joint Couple Screening (${MALE_LABEL} + ${FEMALE_LABEL})..."
-  .venv-wsl/bin/python scripts/08_couple_carrier_screen.py --male "${MALE_LABEL}" --female "${FEMALE_LABEL}"
+  if ! .venv-wsl/bin/python scripts/08_couple_carrier_screen.py --male "${MALE_LABEL}" --female "${FEMALE_LABEL}"; then
+    echo "Step 8 failed; continuing. The couple reports may be from an earlier run." >&2
+    FAILED+=("couple screening (Step 8)")
+  fi
 fi
 
 echo "============================================================"
@@ -68,4 +76,10 @@ done
 .venv-wsl/bin/python scripts/12_render_pdfs.py || echo "Step 12 failed; the Markdown reports are unaffected."
 
 echo "============================================================"
+if [[ "${#FAILED[@]}" -gt 0 ]]; then
+  echo "Annual checkup finished with failures:" >&2
+  printf '  - %s\n' "${FAILED[@]}" >&2
+  echo "Fix the cause (see the output above) and re-run." >&2
+  exit 1
+fi
 echo "Annual checkup complete! Reports are in results/reports/."
