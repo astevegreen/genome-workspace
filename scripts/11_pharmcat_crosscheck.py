@@ -55,6 +55,29 @@ def find_pharmcat() -> tuple[str | None, Path | None]:
     return exe, (positions[-1] if positions else None)
 
 
+def set_aside_previous(rep_dir: Path) -> list[Path]:
+    """Rename the last run's cross-check to <name>.stale, so a failed run can't leave it looking current.
+
+    Step 12 and Step 13 ignore the .stale names. main() removes them once the new report is written.
+    """
+    stale: list[Path] = []
+    for name in ("pharmcat_crosscheck.md", "pharmcat_crosscheck.tsv", "pharmcat_crosscheck.pdf", "pharmcat"):
+        old, aside = rep_dir / name, rep_dir / f"{name}.stale"
+        if old.exists():
+            remove_path(aside)
+            os.replace(old, aside)
+        if aside.exists():
+            stale.append(aside)
+    return stale
+
+
+def remove_path(path: Path) -> None:
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Cross-check the medication card against PharmCAT")
     parser.add_argument("--sample", required=True, help="Sample label from config/samples.tsv")
@@ -77,6 +100,7 @@ def main() -> None:
         print(f"[{label}] Step 11 skipped: missing {', '.join(missing)} (run Steps 1-7 first).")
         return
 
+    stale = set_aside_previous(rep_dir)
     work = proc_dir / "pharmcat"
     if work.exists():
         shutil.rmtree(work)
@@ -88,7 +112,8 @@ def main() -> None:
     stats = write_pharmcat_input(variants, gvcf, positions, input_vcf, min_dp=args.min_ref_dp, male=male)
 
     bam = load_bam_results(rep_dir)
-    if not bam_results_usable(rep_dir):
+    bam_withheld = not bam_results_usable(rep_dir)
+    if bam_withheld:
         print(f"[{label}] Sample identity QC failed: running PharmCAT without the BAM outside calls.")
     outside = build_outside_calls(bam)
     if outside:
@@ -125,6 +150,7 @@ def main() -> None:
         card_rows, pc_rows, outside,
         ugt1a1_ta=(bam or {}).get("ugt1a1_ta_repeat"),
         ugt1a1_pharmcat_input=describe_input_at(input_vcf),
+        bam_withheld=bam_withheld,
     )
     meta = {
         "run_date": datetime.date.today().isoformat(),
@@ -142,6 +168,8 @@ def main() -> None:
     for f in out_dir.iterdir():
         if f.suffix in (".html", ".json", ".tsv") and not f.name.endswith(".outside.tsv"):
             shutil.copy2(f, keep / f.name)
+    for p in stale:
+        remove_path(p)
     disagree = sum(1 for r in rows if r["status"] == "DISAGREE")
     print(f"[{label}] PharmCAT cross-check written to {rep_dir / 'pharmcat_crosscheck.md'} ({disagree} disagreement(s)).")
 

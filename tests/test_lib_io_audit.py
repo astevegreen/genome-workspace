@@ -1,7 +1,6 @@
 """Audit tests for lib.pharmcat, lib.snapshot, lib.identity, lib.ugt1a1, lib.alignment and lib.pdf_render.
 
-Synthetic data only. The strict xfail tests pin behaviour that affects what a report says or shows; they are left
-for the owner to decide and must not be "fixed" here.
+Synthetic data only.
 """
 
 from __future__ import annotations
@@ -116,7 +115,6 @@ def test_describe_input_at_variant_ref_and_missing(tmp_path):
     assert describe_input_at(vcf, chrom="7", pos=100) == "no call"
 
 
-@pytest.mark.xfail(strict=True, reason="report wording: a ./. record is described as a variant call; owner decides")
 def test_describe_input_at_no_call_record_is_not_a_variant_call(tmp_path):
     vcf = _indexed_vcf(tmp_path, "1\t100\t.\tC\tCAT\t.\tPASS\t.\tGT\t./.\n")
     assert not describe_input_at(vcf, chrom="1", pos=100).startswith("a VCF variant call")
@@ -150,7 +148,6 @@ def test_diff_lof_and_dict_sections_added_removed_changed():
     assert card == {"G1": "changed: diplotype", "G2": "removed", "G3": "added"}
 
 
-@pytest.mark.xfail(strict=True, reason="diff classification: same stars, new review text is called 'down'; owner decides")
 def test_review_status_text_change_with_same_stars_is_not_a_downgrade():
     a = {"gene": "G", "class": "VUS", "stars": 1, "review_status": "criteria provided, single submitter"}
     b = {**a, "review_status": "criteria provided, conflicting interpretations"}
@@ -213,14 +210,11 @@ def test_render_identity_report_not_checked_and_extra_rows():
     assert "| Declared sex (`samples.tsv`) | — | |" in md
 
 
-@pytest.mark.xfail(strict=True, reason="gating: an unreadable identity QC file is treated as 'no QC', so BAM results "
-                                       "still reach the reports; owner decides")
 def test_corrupt_identity_qc_blocks_bam_results(tmp_path):
     (tmp_path / identity.QC_JSON).write_text("{not json", encoding="utf-8")
     assert bam_results_usable(tmp_path) is False
 
 
-@pytest.mark.xfail(strict=True, reason="sex inference input: a missing chrY contig reads as 0x depth; owner decides")
 def test_coverage_ratio_without_chry_contig_is_unknown():
     stats = [(str(i), 1000, 100) for i in range(1, 23)] + [("X", 1000, 100)]
     assert coverage_ratios(stats)["y_ratio"] is None

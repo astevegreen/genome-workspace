@@ -335,11 +335,15 @@ def describe_input_at(vcf_path: Path, chrom: str = UGT1A1_CHROM, pos: int = UGT1
             gt = r.samples[0].get("GT") or ()
             if gt and all(a == 0 for a in gt):
                 return "0/0 from a gVCF reference block"
+            if all(a is None for a in gt):
+                return "no call (./.)"
             return "a VCF variant call (" + "/".join("." if a is None else str(a) for a in gt) + ")"
     return "no call"
 
 
-def _ugt1a1_note(card_row: dict[str, Any], status: str, ugt1a1_ta: dict[str, Any] | None, pc_input: str | None) -> str:
+def _ugt1a1_note(
+    card_row: dict[str, Any], status: str, ugt1a1_ta: dict[str, Any] | None, pc_input: str | None, bam_withheld: bool = False
+) -> str:
     """Explain what each side's UGT1A1 *28 status rests on."""
     ta = ugt1a1_ta or {}
     basis = f"PharmCAT's *28 position (rs3064744) is {pc_input}" if pc_input else ""
@@ -352,6 +356,8 @@ def _ugt1a1_note(card_row: dict[str, Any], status: str, ugt1a1_ta: dict[str, Any
     elif "counts" in ta:
         note = (f"Card: BAM TA-repeat count made no call ({counts_label(ta.get('counts')) or 'no spanning reads'}), "
                 "so *28 stays unresolved.")
+    elif bam_withheld:
+        note = "Card: BAM results withheld: sample identity QC failed."
     else:
         note = "Card: no BAM TA-repeat count (Step 10 not run)."
     return " ".join(b for b in (note, basis + "." if basis else "") if b)
@@ -363,11 +369,13 @@ def compare_card_with_pharmcat(
     outside_calls: dict[str, str],
     ugt1a1_ta: dict[str, Any] | None = None,
     ugt1a1_pharmcat_input: str | None = None,
+    bam_withheld: bool = False,
 ) -> list[dict[str, Any]]:
     """One row per gene: card result, PharmCAT result, and a status.
 
     For UGT1A1 the note says what each side rests on: the card's BAM TA-repeat read count (Step 10) and
     what PharmCAT's input VCF held at the repeat (`ugt1a1_pharmcat_input`, from describe_input_at).
+    `bam_withheld` says the identity QC kept the BAM results out, rather than Step 10 not having run.
     """
     card = {str(r["gene"]): r for r in card_rows}
     out: list[dict[str, Any]] = []
@@ -420,7 +428,7 @@ def compare_card_with_pharmcat(
                 a, b = _stars(row["card_diplotype"]), _stars(row["pharmcat_diplotype"])
                 row["status"] = "DIPLOTYPE_DIFFERS" if a and b and a != b else "AGREE"
         if gene == "UGT1A1" and c is not None and p is not None:
-            row["note"] = _ugt1a1_note(c, row["status"], ugt1a1_ta, ugt1a1_pharmcat_input)
+            row["note"] = _ugt1a1_note(c, row["status"], ugt1a1_ta, ugt1a1_pharmcat_input, bam_withheld)
         if row["status"] == "PHARMCAT_NO_CALL" and " OR " in row["pharmcat_diplotype"]:
             row["note"] = (row["note"] + " PharmCAT found more than one possible diplotype.").strip()
         out.append(row)
