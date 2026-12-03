@@ -26,6 +26,19 @@ mkdir -p "${REFERENCE_DIR}"
 THREADS="${THREADS:-4}"
 PRIMARY_CHROMS="1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,X,Y,MT"
 
+# Download to <out>.part and rename only once complete and verified, so a broken download never replaces a good file
+# or passes for one on the next run. A .gz must also pass its own checksum.
+fetch() {
+  local url="$1" out="$2"
+  curl -fL --retry 3 -o "${out}.part" "${url}"
+  if [[ ! -s "${out}.part" ]] || { [[ "${out}" == *.gz ]] && ! gzip -t "${out}.part"; }; then
+    echo "ERROR: incomplete or damaged download: ${url}" >&2
+    rm -f "${out}.part"
+    exit 1
+  fi
+  mv -f "${out}.part" "${out}"
+}
+
 # Optional custom clinical VCF from config/paths.env if present
 if [[ -f "config/paths.env" ]]; then
   # shellcheck disable=SC1091
@@ -69,8 +82,9 @@ FASTA_BGZ="${REFERENCE_DIR}/GRCh38.primary_assembly.fa.bgz"
 if [[ ! -f "${FASTA_BGZ}" || ! -f "${FASTA_BGZ}.fai" ]]; then
   RAW_FA_GZ="${REFERENCE_DIR}/GRCh38.primary_assembly.raw.fa.gz"
   echo "[1/4] Downloading GRCh38 primary assembly FASTA (~900 MB)..."
-  curl -fL --retry 3 -o "${RAW_FA_GZ}" "${FASTA_URL}"
-  gzip -dc "${RAW_FA_GZ}" | bgzip -@ "${THREADS}" > "${FASTA_BGZ}"
+  fetch "${FASTA_URL}" "${RAW_FA_GZ}"
+  gzip -dc "${RAW_FA_GZ}" | bgzip -@ "${THREADS}" > "${FASTA_BGZ}.part"
+  mv -f "${FASTA_BGZ}.part" "${FASTA_BGZ}"
   samtools faidx "${FASTA_BGZ}"
   rm -f "${RAW_FA_GZ}"
 else
@@ -83,7 +97,7 @@ GTF_GZ="${REFERENCE_DIR}/gencode.v46.basic.annotation.gtf.gz"
 CDS_BED_GZ="${REFERENCE_DIR}/gencode.v46.cds.nochr.bed.gz"
 if [[ ! -f "${GTF_GZ}" ]]; then
   echo "[2/4] Downloading GENCODE v46 basic annotation GTF (~30 MB)..."
-  curl -fL --retry 3 -o "${GTF_GZ}" "${GTF_URL}"
+  fetch "${GTF_URL}" "${GTF_GZ}"
 fi
 if [[ ! -f "${CDS_BED_GZ}" || ! -f "${CDS_BED_GZ}.tbi" ]]; then
   echo "[2/4] Extracting harmonized GENCODE v46 CDS BED..."
@@ -106,7 +120,8 @@ if [[ ! -f "${CDS_BED_GZ}" || ! -f "${CDS_BED_GZ}.tbi" ]]; then
       }
     ' \
     | sort -k1,1 -k2,2n -k3,3n -u \
-    | bgzip -c > "${CDS_BED_GZ}"
+    | bgzip -c > "${CDS_BED_GZ}.part"
+  mv -f "${CDS_BED_GZ}.part" "${CDS_BED_GZ}"
   tabix -f -p bed "${CDS_BED_GZ}"
 else
   echo "[2/4] GENCODE v46 CDS BED ready: ${CDS_BED_GZ}"
@@ -119,17 +134,23 @@ CLINVAR_NORM="${REFERENCE_DIR}/clinvar_GRCh38.norm.vcf.gz"
 CLINVAR_CLINICAL="${REFERENCE_DIR}/clinvar_clinical.norm.vcf.gz"
 if [[ "${REFRESH}" -eq 1 || ! -f "${CLINVAR_RAW}" || ! -f "${CLINVAR_RAW}.tbi" ]]; then
   echo "[3/4] Fetching latest NCBI ClinVar GRCh38 VCF..."
-  curl -fL --retry 3 -o "${CLINVAR_RAW}" "${CLINVAR_URL}"
-  curl -fL --retry 3 -o "${CLINVAR_RAW}.tbi" "${CLINVAR_URL}.tbi"
-  curl -fL --retry 3 -o "${CLINVAR_RAW}.md5" "${CLINVAR_URL}.md5"
-  EXPECTED_MD5="$(awk '{print $1}' "${CLINVAR_RAW}.md5")"
-  ACTUAL_MD5="$(md5sum "${CLINVAR_RAW}" | awk '{print $1}')"
+  # All three under .part names until the MD5 matches, so a failed refresh leaves the current release in place
+  curl -fL --retry 3 -o "${CLINVAR_RAW}.part" "${CLINVAR_URL}"
+  curl -fL --retry 3 -o "${CLINVAR_RAW}.tbi.part" "${CLINVAR_URL}.tbi"
+  curl -fL --retry 3 -o "${CLINVAR_RAW}.md5.part" "${CLINVAR_URL}.md5"
+  EXPECTED_MD5="$(awk '{print $1}' "${CLINVAR_RAW}.md5.part")"
+  ACTUAL_MD5="$(md5sum "${CLINVAR_RAW}.part" | awk '{print $1}')"
   if [[ "${EXPECTED_MD5}" != "${ACTUAL_MD5}" ]]; then
     echo "ERROR: ClinVar MD5 mismatch! Expected ${EXPECTED_MD5}, got ${ACTUAL_MD5}" >&2
+    rm -f "${CLINVAR_RAW}".part "${CLINVAR_RAW}".tbi.part "${CLINVAR_RAW}".md5.part
     exit 1
   fi
   echo "[3/4] ClinVar MD5 verified: ${ACTUAL_MD5}"
-  rm -f "${CLINVAR_NORM}" "${CLINVAR_NORM}.tbi" "${CLINVAR_CLINICAL}" "${CLINVAR_CLINICAL}.tbi"
+  # Derived files and the old index go first: an interruption here means a rebuild, never a mix of two releases
+  rm -f "${CLINVAR_NORM}" "${CLINVAR_NORM}.tbi" "${CLINVAR_CLINICAL}" "${CLINVAR_CLINICAL}.tbi" "${CLINVAR_RAW}.tbi"
+  mv -f "${CLINVAR_RAW}.part" "${CLINVAR_RAW}"
+  mv -f "${CLINVAR_RAW}.md5.part" "${CLINVAR_RAW}.md5"
+  mv -f "${CLINVAR_RAW}.tbi.part" "${CLINVAR_RAW}.tbi"
   if [[ "${REFRESH}" -eq 1 && -f "${REFERENCE_DIR}/api_cache.json" ]]; then
     echo "[3/4] Refreshing local gnomAD/Ensembl API cache for annual checkup..."
     rm -f "${REFERENCE_DIR}/api_cache.json"
@@ -164,7 +185,7 @@ GENCC_URL="https://search.thegencc.org/download/action/submissions-export-tsv"
 GENCC_TSV="${REFERENCE_DIR}/gencc_submissions.tsv"
 if [[ "${REFRESH}" -eq 1 || ! -s "${GENCC_TSV}" ]]; then
   echo "[4/4] Fetching latest GenCC Gene-Disease & Mode of Inheritance table..."
-  curl -fL --retry 3 -o "${GENCC_TSV}" "${GENCC_URL}"
+  fetch "${GENCC_URL}" "${GENCC_TSV}"
   echo "[4/4] GenCC ready: $(wc -l < "${GENCC_TSV}") lines"
 else
   echo "[4/4] GenCC ready: ${GENCC_TSV} ($(wc -l < "${GENCC_TSV}") lines)"

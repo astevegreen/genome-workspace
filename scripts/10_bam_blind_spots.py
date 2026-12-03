@@ -1165,10 +1165,12 @@ def refresh_pgx_card_with_bam(
     sex: str,
     ugt_res: dict[str, Any] | None = None,
 ) -> None:
-    """Re-render pgx_medication_card.{md,tsv} with BAM-resolved Cyrius CYP2D6, T1K HLA and UGT1A1 TA-repeat calls."""
+    """Re-render pgx_medication_card.{md,tsv} with this run's Cyrius CYP2D6, T1K HLA and UGT1A1 TA-repeat results.
+
+    Also when no caller gave a result: Step 7 ran first and rendered the card from the previous run's BAM results.
+    """
     tm_tsv = rep_dir / "targeted_markers.tsv"
-    bam_calls = cyrius_res.get("status") == "OK" or hla_res.get("status") == "OK" or "counts" in (ugt_res or {})
-    if not tm_tsv.exists() or not bam_calls:
+    if not tm_tsv.exists():
         return
     df = pd.read_csv(tm_tsv, sep="\t", dtype={"gt": str})
     marker_rows = df.to_dict("records")
