@@ -306,3 +306,9 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       report lists them as "removed" for that run.
     - Say in Steps 8 and 13 when a sample's run failed (#49). Only the console does, and its reports may be from an
       earlier run.
+17. [ ] **Owner questions from #51 (3 Dec).**
+    - [x] List BCHE as an alert when the A-variant is present in two copies, even with the K-variant marker uncalled.
+      **Decided** (Owner, 3 Dec: "Yes to #2"). Done (#52).
+    - The couple reports' FMR1/SMN1 note (#51) names the partner without BAM results whatever their sex; the no-BAM
+      text recommends FMR1 for the female partner only. Recommend: FMR1 for the female partner only, SMN1 for either.
+      The owner approved the other question and left this one open.

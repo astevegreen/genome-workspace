@@ -243,7 +243,10 @@ def test_cyp3a5_cyp2b6_bche_branches() -> None:
     k_only = _profile({"rs1803274": HET})["BCHE"]
     assert (k_only["diplotype"], k_only["tier"]) == ("Normal (K-var=1, A-var=0)", "NORMAL")
     bche = _profile({"rs1799807": HOM, "rs1803274": ("REF_LOW_DP", "0/0 (REF)")})["BCHE"]
-    assert (bche["diplotype"], bche["tier"]) == ("Indeterminate: A-var(2) / K-var(no call)", "INCOMPLETE")
+    assert (bche["diplotype"], bche["tier"]) == ("A-var(2) / K-var(no call)", "ACTIONABLE")
+    assert "K-variant marker had no usable call (REF_LOW_DP)" in bche["guidance"]
+    one_a = _profile({"rs1799807": HET, "rs1803274": ("REF_LOW_DP", "0/0 (REF)")})["BCHE"]
+    assert (one_a["diplotype"], one_a["tier"]) == ("Indeterminate: A-var(1) / K-var(no call)", "INCOMPLETE")
 
 
 def test_ugt1a1_vcf_path_with_undecided_ta_count() -> None:

@@ -820,7 +820,16 @@ def interpret_pgx_profile(
 
     # 10. BCHE (Succinylcholine / mivacurium)
     bk, ba = _d("rs1803274"), _d("rs1799807")
-    if None in (bk, ba):
+    if ba is not None and ba >= 2 and bk is None:
+        # Two A-variant copies are deficient whatever the K-variant is, so the alert does not wait on it
+        results.append({
+            "gene": "BCHE", "diplotype": "A-var(2) / K-var(no call)",
+            "phenotype": "Deficient / Prolonged Apnea Risk", "tier": "ACTIONABLE",
+            "drugs": "Succinylcholine, mivacurium (anesthesia neuromuscular blockers)",
+            "guidance": "Inform anesthesiologist prior to surgery: increased risk of prolonged neuromuscular blockade/apnea. "
+                        f"The K-variant marker had no usable call ({(by_rs.get('rs1803274') or {}).get('status') or 'not genotyped'}).",
+        })
+    elif None in (bk, ba):
         # The copies that were called stay visible: an A-variant matters whatever the K-variant turns out to be
         shown = " / ".join(f"{name}({'no call' if n is None else n})" for name, n in (("A-var", ba), ("K-var", bk)))
         results.append(_no_call_entry("BCHE", "Succinylcholine, mivacurium", by_rs, ("rs1803274", "rs1799807"),
