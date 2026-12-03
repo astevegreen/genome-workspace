@@ -286,10 +286,7 @@ def _write_bam(path: Path, contigs: list[tuple[str, int]]) -> Path:
     return path
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError,
-                   reason="Audit finding for the owner: a phasing pair on a contig the alignment lacks (for "
-                   "example chrM named MT) raises ValueError and stops Step 10; the fix needs a verdict name.")
-def test_phasing_pair_on_a_missing_contig_does_not_crash(step10, tmp_path: Path) -> None:
+def test_phasing_pair_uses_the_alignments_name_for_mt(step10, tmp_path: Path) -> None:
     rep = tmp_path / "rep"
     rep.mkdir()
     (rep / "snp_indel_hom_hemi_comphet.tsv").write_text(
@@ -303,8 +300,22 @@ def test_phasing_pair_on_a_missing_contig_does_not_crash(step10, tmp_path: Path)
     assert len(rows) == 1
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Audit finding for the owner: bam_repeat_expansions.tsv and "
-                   "bam_sv_verification.tsv are only written when there are rows, and an old copy is never removed.")
+@pytest.mark.xfail(strict=True, raises=ValueError,
+                   reason="For the owner: a phasing pair on a contig the alignment lacks under any name raises "
+                   "ValueError and stops Step 10; the fix needs the owner's verdict name.")
+def test_phasing_pair_on_a_missing_contig_does_not_crash(step10, tmp_path: Path) -> None:
+    rep = tmp_path / "rep"
+    rep.mkdir()
+    (rep / "snp_indel_hom_hemi_comphet.tsv").write_text(
+        "gene\tzygosity\tchrom\tpos\tref\talt\tvariant_id\trsid\n"
+        "GENEM\tHET\tchrM\t100\tA\tG\tv1\t.\n"
+        "GENEM\tHET\tchrM\t140\tC\tT\tv2\t.\n",
+        encoding="utf-8",
+    )
+    bam = _write_bam(tmp_path / "nomt.bam", [("1", 10_000)])
+    assert len(step10.check_candidate_phasing(bam, rep, has_chr=False)) == 1
+
+
 def test_main_does_not_leave_stale_tsvs(step10, tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(step10, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(sys, "argv", ["step10", "--sample", "s"])
@@ -324,6 +335,8 @@ def test_main_does_not_leave_stale_tsvs(step10, tmp_path: Path, monkeypatch) -> 
         monkeypatch.setattr(step10, fn, lambda *a, **k: off)
     monkeypatch.setattr(step10, "analyze_ta_repeat", lambda *a, **k: off)
     monkeypatch.setattr(step10, "refresh_pgx_card_with_bam", lambda *a, **k: None)
+    (rep / "hla_disease_associations.tsv").write_text("trait\nOLD\n", encoding="utf-8")
     step10.main()
+    assert not (rep / "hla_disease_associations.tsv").exists()
     assert not (rep / "bam_repeat_expansions.tsv").exists()
     assert not (rep / "bam_sv_verification.tsv").exists()

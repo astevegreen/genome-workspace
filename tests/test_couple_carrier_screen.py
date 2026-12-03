@@ -366,6 +366,18 @@ def test_plain_summary_with_findings_and_bam() -> None:
     assert "### Still Unscreened by Short-Read 30x WGS" in md
 
 
+def test_plain_summary_does_not_call_uncalled_repeat_loci_normal() -> None:
+    eh = {"status": "OK", "n_loci": 31, "n_flagged": 0, "flagged": [], "fmr1": None,
+          "n_no_call": 1, "no_call": [{"locus": "LOCUSN"}]}
+    md = _summary(male_bam={"expansion_hunter": eh}, fem_bam={"expansion_hunter": eh})
+    assert "30/31 loci normal; no call (not assessed): LOCUSN" in md and "All 31 loci normal" not in md
+
+
+def test_sv_verdict_without_flank_coverage_has_no_ratio() -> None:
+    sv = {"svtype": "DEL", "depth_ratio": None, "bam_verdict": "NO_FLANK_COVERAGE", "cds_genes": "GENEA"}
+    assert step8._sv_bam_verdict_by_gene({"sv_verification": [sv]}) == {"GENEA": ["DEL ratio=n/a (NO_FLANK_COVERAGE)"]}
+
+
 # ---------------------------------------------------------------------------
 # main() end-to-end on a synthetic repo layout
 # ---------------------------------------------------------------------------
