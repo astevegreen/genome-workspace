@@ -68,24 +68,34 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
     from a BAM/CRAM. It would be a new Step 10 section, installed by `setup_bam_tools.sh`. Recommendation: do
     Paraphase first (one tool covers four genes), and keep every result labelled "screening only, confirm
     clinically", as the existing callers are.
-11. [ ] **Edge cases the new synthetic tests found (owner: they change what reports say).** Three are pinned by a
+11. [x] **Edge cases the new synthetic tests found (owner: they change what reports say).** Three are pinned by a
     strict `xfail` test, marked (xfail); a fix flips that test to a pass.
-    - Step 4 `evaluate_personal_call` always takes allele balance from the first ALT's depth, so a `0/2` call at an
+    **Decided** (Owner, 2 Dec: "Yes the whole batch", to building the open written recommendations in items 11-14,
+    leaving out G10 and everything marked "owner decides" or "owner picks").
+    - [x] Step 4 `evaluate_personal_call` always takes allele balance from the first ALT's depth, so a `0/2` call at an
       unsplit multi-allelic site gets the wrong balance and tier. It is latent, because inputs are normalized and
       split. (xfail) Recommendation: use the called ALT's depth.
-    - Step 7 marker genotyping: when the variant VCF has no records on a marker's contig (for example no MT calls
+      Done (#47).
+    - [x] Step 7 marker genotyping: when the variant VCF has no records on a marker's contig (for example no MT calls
       at all), the error path also skips the gVCF lookup, so a covered reference site shows `NOT_COVERED` instead
       of `REF_CONFIRMED`. (xfail) Recommendation: fix it, so the gVCF lookup still runs.
-    - Step 9 `_stream_pgs_to_chrom_buckets`: a scoring row whose `other_allele` is an indel and whose
+      Done (#47).
+    - [x] Step 9 `_stream_pgs_to_chrom_buckets`: a scoring row whose `other_allele` is an indel and whose
       `hm_inferOtherAllele` is empty is kept as if it were an SNP, so it can match any SNP at that position. (xfail)
       Recommendation: skip such rows.
-    - Step 9 reference build: a second row at the same position within one score is dropped even if its alleles
+      Done (#48).
+    - [x] Step 9 reference build: a second row at the same position within one score is dropped even if its alleles
       differ. Recommendation: key the rows by position and alleles.
-    - Step 9 ancestry: with no readable ancestry markers it silently uses EUR. Recommendation: keep EUR as the
+      Done (#48).
+    - [x] Step 9 ancestry: with no readable ancestry markers it silently uses EUR. Recommendation: keep EUR as the
       fallback, but say so in the report.
+      Done (#48).
 12. [ ] **Owner decisions from the overnight audit (30 Nov - 1 Dec).** Fixing any of these changes what a report
     says or which steps run. Items marked (xfail) are pinned by a strict `xfail` test, so a fix flips that test to a
     pass. Recommendations come first in each item, most important first within each group.
+    **Decided** (Owner, 2 Dec: "Yes the whole batch", to building the open written recommendations in items 11-14,
+    leaving out G10 and everything marked "owner decides" or "owner picks").
+    Bullets marked [x] are done; the rest stay open.
     - **Classification and calls**
       - [x] `lib/genomics.py` `is_strong_conflicting`: the regex wants `Pathogenic_(2)`, but ClinVar's CLNSIGCONF
         writes `Pathogenic(2)`, so the couple screen probably never sees a strong conflicting variant. (xfail)
@@ -97,60 +107,82 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       - Found while checking: CLNSIGCONF also has `Pathogenic,_low_penetrance_(N)` and
         `Likely_pathogenic,_low_penetrance_(N)` (31 entries in that release), which `is_strong_conflicting` does not
         count as P/LP support. Recommend: leave them out (low penetrance is weaker evidence); owner decides.
-      - `lib/pgx.py`: a reference call below 10x or not PASS (`REF_LOW_DP`) counts as confirmed reference for every
+      - [x] `lib/pgx.py`: a reference call below 10x or not PASS (`REF_LOW_DP`) counts as confirmed reference for every
         gene except G6PD, while the Indeterminate text says the locus lacked PASS >=10x coverage. (xfail) Recommend:
         treat it as no call, keeping G6PD's male >=6x exception.
-      - `lib/genomics.py` `normalize_gt_unphased` leaves an unphased `1/0` unsorted, so APOE reads "Unresolved".
+        Done (#44).
+      - [x] `lib/genomics.py` `normalize_gt_unphased` leaves an unphased `1/0` unsorted, so APOE reads "Unresolved".
         (xfail) Recommend: sort unphased alleles as phased ones are.
-      - `lib/pgx.py`: a Cyrius alternative with an uncurated allele is silently dropped (`*1/*2;*1/*999` reads Normal).
+        Done (#44).
+      - [x] `lib/pgx.py`: a Cyrius alternative with an uncurated allele is silently dropped (`*1/*2;*1/*999` reads Normal).
         (xfail) Recommend: treat any unscorable alternative as ambiguous.
+        Done (#44).
       - Newer ClinVar risk terms (`Established_risk_allele`, `Likely_risk_allele`, `Uncertain_risk_allele`) are not
         classified `RISK_OR_DRUG`. Recommend: the owner decides whether they belong in the risk section.
     - **Step 10 (BAM callers)**
-      - SMN: with SMN1 CN=2 the interpretation says "silent 2+0 SNP negative" without reading `g.27134T>G_CN`.
+      - [x] SMN: with SMN1 CN=2 the interpretation says "silent 2+0 SNP negative" without reading `g.27134T>G_CN`.
         (xfail) Recommend: when that copy number is >= 1, say "possible 2+0 silent carrier, confirm clinically".
-      - An SV with no flank reads gets depth ratio 0.0 and a DEL reads `CONFIRMED_HOM_DEL`. (xfail) Recommend: a
+        Done (#45).
+      - [x] An SV with no flank reads gets depth ratio 0.0 and a DEL reads `CONFIRMED_HOM_DEL`. (xfail) Recommend: a
         no-flank-coverage result.
-      - Phasing compares one base per site, so cis/trans for indel pairs is unreliable. (xfail) Recommend: mark
+        Done (#45).
+      - [x] Phasing compares one base per site, so cis/trans for indel pairs is unreliable. (xfail) Recommend: mark
         non-SNV pairs "unphaseable".
-      - ExpansionHunter `NO_CALL` loci count towards "outside normal range". (xfail) Recommend: count them separately.
+        Done (#45).
+      - [x] ExpansionHunter `NO_CALL` loci count towards "outside normal range". (xfail) Recommend: count them separately.
+        Done (#45).
       - Unchecked: whether the GRCh38 catalog names the locus `NOTCH2NLC` where the script has `NOTCH2NL`, and
         whether RFC1 should be classified by repeat size alone (its note says it is motif-dependent).
-      - Step 10 writes `hla_disease_associations.tsv` only when there are associations and never deletes an old one.
+      - [x] Step 10 writes `hla_disease_associations.tsv` only when there are associations and never deletes an old one.
         Recommend: delete it when there are none.
+        Done (#45).
     - **Identity QC and stale results**
-      - Step 13 snapshots the HLA associations even when Step 3 failed, unlike Steps 7, 8 and 11. (xfail) Recommend:
+      - [x] Step 13 snapshots the HLA associations even when Step 3 failed, unlike Steps 7, 8 and 11. (xfail) Recommend:
         skip them when `bam_results_usable` is False.
-      - An unreadable `sample_identity_qc.json` counts as "no QC", which lets BAM results through. (xfail)
+        Done (#46).
+      - [x] An unreadable `sample_identity_qc.json` counts as "no QC", which lets BAM results through. (xfail)
         Recommend: treat unreadable as FAIL, and keep "no QC" for a missing file only.
-      - `lib/identity.py` `coverage_ratios` gives `y_ratio` 0.0 when there is no chrY contig, which reads as female.
+        Done (#46).
+      - [x] `lib/identity.py` `coverage_ratios` gives `y_ratio` 0.0 when there is no chrY contig, which reads as female.
         (xfail) Recommend: None, so the result is UNCLEAR.
-      - Step 3 carries over the previous BAM verdict when the link target is missing without checking it is the same
+        Done (#46).
+      - [x] Step 3 carries over the previous BAM verdict when the link target is missing without checking it is the same
         target. Recommend: carry over only when `alignment_target` matches.
-      - After a failed Step 11 the old `pharmcat_crosscheck.*` stays and Step 13 snapshots it. Recommend: mark it
+        Done (#46). After a FAIL the check is still carried over, so an unplugged drive can't lift the block.
+      - [x] After a failed Step 11 the old `pharmcat_crosscheck.*` stays and Step 13 snapshots it. Recommend: mark it
         stale or remove it on failure.
+        Done (#46): renamed to `.stale`, removed by the next good run.
     - **Step 9 and wording**
-      - Step 4: allele balance always uses the first ALT's depth (latent: inputs are split). (xfail) Step 7: a marker
+      - [x] Step 4: allele balance always uses the first ALT's depth (latent: inputs are split). (xfail) Step 7: a marker
         on a contig missing from the variant VCF skips the gVCF lookup and shows `NOT_COVERED`. (xfail) Step 9: an
         indel `other_allele` with an empty `hm_inferOtherAllele` is kept as an SNP (xfail). The reference build
         drops a second row at the same position. Ancestry silently falls back to EUR. Recommendations as in item 11.
-      - Snapshot diff marks a review-status change with equal stars as "down". (xfail) Recommend: "lateral".
-      - `describe_input_at` calls a `./.` record "a VCF variant call (./.)". (xfail) Recommend: "no call (./.)".
-      - CYP2C19 diplotypes sort as text (`*17/*2`); B27 in a tie isn't labelled "(tied call)"; Cyrius `none` in lower
+        Done (#47 for Steps 4 and 7, #48 for Step 9).
+      - [x] Snapshot diff marks a review-status change with equal stars as "down". (xfail) Recommend: "lateral".
+        Done (#46).
+      - [x] `describe_input_at` calls a `./.` record "a VCF variant call (./.)". (xfail) Recommend: "no call (./.)".
+        Done (#46).
+      - [x] CYP2C19 diplotypes sort as text (`*17/*2`); B27 in a tie isn't labelled "(tied call)"; Cyrius `none` in lower
         case isn't treated as no call. (xfail each) Recommend: star-number sort, tie label, case-insensitive match.
+        Done (#44).
       - Celiac: DQA1\*05 with DQB1\*02:02 (no \*02:01) reports half-DQ2; some labs count it as DQ2.5. Null (N) HLA
         alleles match as their risk allele after suffix stripping. Owner decides both.
     - **Pipeline behaviour (shell)**
-      - `run_annual_checkup.sh` stops at the first sample whose `run_sample.sh` exits 1 (including a Step 3 failure),
+      - [x] `run_annual_checkup.sh` stops at the first sample whose `run_sample.sh` exits 1 (including a Step 3 failure),
         so later samples and Steps 8, 13 and 12 never run. Recommend: run every sample, then 8, 13, 12, and exit 1 at
         the end.
-      - Should a Step 9 or Step 10 failure stop `run_sample.sh` before Steps 11 and 12? Recommend: make them non-fatal
+        Done (#49).
+      - [x] Should a Step 9 or Step 10 failure stop `run_sample.sh` before Steps 11 and 12? Recommend: make them non-fatal
         like Step 11.
-      - `run_sample.sh` ignores unknown arguments (a typo such as `--force_norm`). Recommend: reject them.
-      - The `chr` normalization branch in `run_sample.sh` lacks the primary-chromosome restriction and is effectively
+        Done (#49).
+      - [x] `run_sample.sh` ignores unknown arguments (a typo such as `--force_norm`). Recommend: reject them.
+        Done (#49).
+      - [x] The `chr` normalization branch in `run_sample.sh` lacks the primary-chromosome restriction and is effectively
         dead. Recommend: remove it.
-      - `setup_references.sh` and `setup_prs_references.sh` downloads aren't atomic, and the PRS script uses fixed
+        Done (#49).
+      - [x] `setup_references.sh` and `setup_prs_references.sh` downloads aren't atomic, and the PRS script uses fixed
         `/tmp/plink2*` paths. Recommend: `.part` files renamed after verification, and `mktemp`.
+        Done (#49).
       - `setup_bam_tools.sh` pipes `--help` into `head` under pipefail, so a SIGPIPE can fail a good install.
         Recommend: `sed -n 1,10p`. This needs the owner, who runs the install scripts.
     - **Merged tonight as technical fixes that can change output (for the owner's review):** a malformed Cyrius
@@ -160,39 +192,54 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       names (#28).
 13. [ ] **Owner decisions from the second audit round of Steps 04-09 (1 Dec), PRs #34-#36.** Same rules as item 12:
     (xfail) marks a strict `xfail` pin, and each item leads with the recommendation.
+    **Decided** (Owner, 2 Dec: "Yes the whole batch", to building the open written recommendations in items 11-14,
+    leaving out G10 and everything marked "owner decides" or "owner picks").
+    Bullets marked [x] are done; the rest stay open.
     - **Steps 4 and 5 (#35)**
-      - With the bcftools pre-filter on, `non_ref_calls` is the total record count, so reference calls count as
+      - [x] With the bcftools pre-filter on, `non_ref_calls` is the total record count, so reference calls count as
         "non-reference genotypes" in the Step 5 summary. (xfail) Recommend: count non-ref calls separately, or drop
         the figure in pre-filter mode.
-      - A `1/2` genotype at an unsplit site is classed `HOM_ALT` (latent: inputs are split). (xfail) Recommend: `HET`
+        Done (#47): the figure is dropped in pre-filter mode.
+      - [x] A `1/2` genotype at an unsplit site is classed `HOM_ALT` (latent: inputs are split). (xfail) Recommend: `HET`
         per ALT, flagged, alongside item 11's allele-balance fix.
+        Done (#47).
       - Step 5's LoF scan accepts a call with no `GQ`; Step 4 scores it below 20. Recommend: align them; the owner
         picks which way.
-      - Section 2b's subtitle says frameshift, stop-gained or canonical splice, but the filter keeps any VEP `HIGH`
+      - [x] Section 2b's subtitle says frameshift, stop-gained or canonical splice, but the filter keeps any VEP `HIGH`
         impact. Recommend: reword it to "VEP HIGH-impact (e.g. ...)".
-      - A conflicting-P/LP variant can also appear in 2b. Recommend: exclude it from the LoF scan.
+        Done (#47).
+      - [x] A conflicting-P/LP variant can also appear in 2b. Recommend: exclude it from the LoF scan.
+        Done (#47).
     - **Steps 7 and 8 (#36)**
       - The couple plain summary labels a gene "Cleared" from 0 rare variants and 0 SVs, even when the partner's
         >=10x PASS coverage is low. (xfail) Recommend: "not cleared: low coverage" below a cutoff the owner picks.
         Still open after the 1 Dec approval: it waits for the owner to pick the cutoff.
-      - With BAM results for one partner only, the summary says the BAM callers ran "on both", and the shared-SV note
+      - [x] With BAM results for one partner only, the summary says the BAM callers ran "on both", and the shared-SV note
         says all have been audited. (xfail) Recommend: name the partner whose BAM was checked.
-      - Sex QC with no non-PAR chrX calls infers `M`. (xfail) Recommend: `UNKNOWN`.
-      - Step 7: a gVCF variant record with a different ALT, or a deletion spanning the marker, counts as reference
+        Done (#47).
+      - [x] Sex QC with no non-PAR chrX calls infers `M`. (xfail) Recommend: `UNKNOWN`.
+        Done (#47).
+      - [x] Step 7: a gVCF variant record with a different ALT, or a deletion spanning the marker, counts as reference
         coverage (`REF_CONFIRMED`). (xfail) Recommend: count only reference blocks as REF.
-      - `run_sample.sh` runs Step 7 before Step 10, so the medication card uses the previous run's Cyrius, T1K and
+        Done (#47).
+      - [x] `run_sample.sh` runs Step 7 before Step 10, so the medication card uses the previous run's Cyrius, T1K and
         UGT1A1 results, and none on a first run. Recommend: re-render the card after Step 10.
-      - Step 8 skips a carrier gene with no GENCODE CDS entry silently. Recommend: a "not checked" row.
+        Done (#49): Step 10 re-renders the card even when no caller gave a result.
+      - [x] Step 8 skips a carrier gene with no GENCODE CDS entry silently. Recommend: a "not checked" row.
+        Done (#47).
       - Step 8 shows a male X-linked P/LP hit only if the gene is AD or ACMG, and lists AD or X-linked genes carried
         by both partners under "Shared AR (25%)". Owner decides.
       - Step 8 still crashes when a gene's contig is missing from a partner's VCF header. This was left on purpose,
         because catching it would now print a misleading "Cleared" row. Settle it with the "Cleared" item.
     - **Step 9 and docs (#34)**
-      - A stale `ref_distributions.json` is reused after the reference panel is rebuilt. Recommend: store a build
+      - [x] A stale `ref_distributions.json` is reused after the reference panel is rebuilt. Recommend: store a build
         hash and rebuild on mismatch.
-      - Ancestry markers with an NA frequency are clamped to 0.005. Recommend: drop them.
-      - With zero informative markers, no header is written and a later read crashes. Recommend: always write the
+        Done (#48). The owner rebuilds with `bash scripts/setup_prs_references.sh`.
+      - [x] Ancestry markers with an NA frequency are clamped to 0.005. Recommend: drop them.
+        Done (#48).
+      - [x] With zero informative markers, no header is written and a later read crashes. Recommend: always write the
         header.
+        Done (#48).
       - `docs/wgs_blind_spots.md` quotes DP 15-20 where the pipeline uses 10x. Owner decides which the doc states.
       - Minor: the ALL population includes samples with no superpopulation, and the docstring quotes both ~1,500 and
         ~1,000 markers.
@@ -205,21 +252,27 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       - Step 9 now stops on an unindexed VCF or a plink2 error instead of continuing (#34).
 14. [ ] **Owner decisions from the second audit pass of Steps 03, 10, 11 and 13 (1 Dec), PRs #38-#40.** Same rules
     as item 12.
+    **Decided** (Owner, 2 Dec: "Yes the whole batch", to building the open written recommendations in items 11-14,
+    leaving out G10 and everything marked "owner decides" or "owner picks").
+    Bullets marked [x] are done; the rest stay open.
     - **Steps 3 and 11 (#38)**
       - [x] If the sample's own BAM check crashes (a bcftools error, a missing `.bai`, an unreadable reference),
         Step 3 writes nothing, so the previous `sample_identity_qc.json`, possibly a PASS, stays and Steps 7, 11 and
         13 keep using BAM results. (xfail) Recommend: catch the error, write FAIL with `bam_check.status: ERROR`,
         exit 1. **Decided** (Owner, 1 Dec: "I approve all the recommendations from the decisions for owner.")
         Done as recommended; the next run re-checks instead of reusing the error.
-      - After an identity QC failure, Step 11's UGT1A1 note reads "no BAM TA-repeat count (Step 10 not run)" even
+      - [x] After an identity QC failure, Step 11's UGT1A1 note reads "no BAM TA-repeat count (Step 10 not run)" even
         when Step 10 ran. Recommend: "BAM results withheld: sample identity QC failed".
+        Done (#46).
     - **Step 10 (#39)**
-      - `bam_repeat_expansions.tsv` and `bam_sv_verification.tsv` are written only when they have rows and are
+      - [x] `bam_repeat_expansions.tsv` and `bam_sv_verification.tsv` are written only when they have rows and are
         never removed, so last run's file can sit beside a report saying "Unavailable". (xfail) Recommend: handle
         them like `hla_disease_associations.tsv` in item 12 (header-only file or delete when there are no rows).
+        Done (#45).
       - Phasing crashes on a contig the alignment lacks (for example `chrM` against a BAM that names it `MT`).
         (xfail) Recommend: keep the row with a verdict such as `CONTIG_NOT_IN_ALIGNMENT` (owner picks the wording),
         and map `M`/`MT` to the alignment's name.
+        The `M`/`MT` mapping is done (#45). The verdict name is still open, so a missing contig still crashes.
       - [x] Step 10 now deletes the temporary `t1k/t1k_input.bam` it extracts from a CRAM once T1K has run (it
         holds every unmapped read and is rebuilt on each T1K run). Owner: say if it should be kept for inspection.
         **Decided** (Owner, 1 Dec: "I approve all the recommendations from the decisions for owner.")
@@ -236,3 +289,18 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
 15. [x] **G7: merge Dependabot #12 (setup-uv 7.6.0 to 10.4.0).** Squash-merged 2 Dec 2026 as c27a419. The release
     notes for 8, 9 and 10 break nothing in `ci.yml`, and CI passed on the PR and on `main`. The owner waived the rail
     audit for this PR.
+16. [ ] **Owner questions from the approved batch (2 Dec), PRs #44-#49.** The recommendation leads each item.
+    - Give genes without an "Indeterminate" row (VKORC1, CYP4F2, NUDT15, CYP3A5, CYP2B6, BCHE, UGT1A1 and the CYP2D6
+      `*4` fallback) one: a low-coverage no-call now leaves the gene off the medication card. This is new wording.
+    - Treat a `REF_LOW_DP` APOE marker as no call in Step 7's diplotype: it still reads `0/0 (REF)`, so low coverage
+      can read as e3.
+    - Name a status for a marker where the sample carries a different ALT. It now reads `NOT_COVERED` (#47), the
+      closest existing one.
+    - Keep or reword two SMN texts that go beyond the written recommendation (#45): "silent 2+0 SNP not reported", and
+      showing the SNP's copy number at SMN1 CN >= 3.
+    - Say in the couple summary that a partner without BAM results still needs the *FMR1* and *SMN1* tests. Its
+      "still require a clinical panel" list is written for two checked partners.
+    - Mark Step 13 rows that went missing because of an identity failure or a failed Step 11. The "what changed"
+      report lists them as "removed" for that run.
+    - Say in Steps 8 and 13 when a sample's run failed (#49). Only the console does, and its reports may be from an
+      earlier run.
