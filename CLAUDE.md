@@ -1,3 +1,4 @@
+@AGENTS.md
 # Genome workspace
 
 The owner's personal 30x WGS (GRCh38) pipeline: carrier screening, ACMG actionable variants, pharmacogenomics,
