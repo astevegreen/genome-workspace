@@ -463,6 +463,7 @@ def test_main_end_to_end_writes_buckets_and_summary(tmp_path: Path, monkeypatch:
 
     monkeypatch.setattr(step4, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(step4, "REFERENCE_DIR", ref_dir)
+    monkeypatch.setattr(step4, "GENCC_MIN_GENES", 1)  # the synthetic GenCC file names one gene
     monkeypatch.setattr(step4.shutil, "which", lambda _name: None)  # deterministic full scan
     monkeypatch.setattr(sys, "argv", ["04_carrier_screen.py", "--sample", sample])
 

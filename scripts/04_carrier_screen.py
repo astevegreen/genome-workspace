@@ -25,10 +25,18 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from lib.constants import ACMG_SF_GENES, ACMG_SF_VERSION, PRIMARY_CHROMS_SET
+from lib.constants import (
+    ACMG_SF_BIALLELIC,
+    ACMG_SF_GENES,
+    ACMG_SF_HFE_C282Y,
+    ACMG_SF_VERSION,
+    GENCC_MIN_GENES,
+    PRIMARY_CHROMS_SET,
+)
 from lib.genomics import (
     classify_clnsig,
     extract_genes,
+    gencc_file_problem,
     get_reference_metadata,
     load_gencc_moi,
     parse_info_str,
@@ -340,6 +348,20 @@ def screen_snp_indels(
     return hits, dict(personal_stats)
 
 
+def acmg_sf_biallelic_unmet(h: dict[str, Any]) -> bool:
+    """True when every ACMG SF gene of a hit is reported only when biallelic and this hit does not meet that.
+
+    Such a hit is a carrier result, not a secondary finding. HFE counts only as a p.C282Y homozygote.
+    """
+    genes = [g for g in str(h.get("all_genes") or h.get("gene") or "").split(",") if g in ACMG_SF_GENES]
+    if not genes or any(g not in ACMG_SF_BIALLELIC for g in genes):
+        return False
+    hom = h.get("zygosity") in ("HOM_ALT", "HEMI_ALT")
+    if genes == ["HFE"]:
+        return not (hom and (h.get("chrom"), h.get("pos"), h.get("ref"), h.get("alt")) == ACMG_SF_HFE_C282Y)
+    return not (hom or h.get("potential_comphet"))
+
+
 def stratify_hits(hits: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     """Stratify SNP/indel hits into clinical buckets."""
     plp_hits = [h for h in hits if h["clinvar_category"] == "PLP"]
@@ -363,14 +385,21 @@ def stratify_hits(hits: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]
 
     for h in plp_hits:
         h["potential_comphet"] = h["gene"] in comphet_genes and h["zygosity"] == "HET"
-        if h["acmg_sf"] or h["moi"] in ("AD", "AD/AR", "MT"):
+    # Step 8 reads this flag too, so a single het in a biallelic-only ACMG SF gene stays out of its dominant list
+    for h in hits:
+        h["acmg_sf_biallelic_unmet"] = acmg_sf_biallelic_unmet(h)
+
+    for h in plp_hits:
+        biallelic_unmet = h["acmg_sf_biallelic_unmet"]
+        incidental = (h["acmg_sf"] or h["moi"] in ("AD", "AD/AR", "MT")) and not biallelic_unmet
+        if incidental:
             buckets["incidental_ad_acmg"].append(h)
 
         if h["zygosity"] in ("HOM_ALT", "HEMI_ALT") or h["potential_comphet"]:
             buckets["hom_hemi_comphet"].append(h)
-        elif h["moi"] in ("AR", "XL") and h["zygosity"] == "HET":
+        elif (h["moi"] in ("AR", "XL") or biallelic_unmet) and h["zygosity"] == "HET":
             buckets["carrier_ar_xl"].append(h)
-        elif not (h["acmg_sf"] or h["moi"] in ("AD", "AD/AR", "MT")):
+        elif not incidental:
             buckets["plp_unknown_moi"].append(h)
 
     tier_rank = {"HIGH": 0, "MODERATE": 1, "LOW_CONFIDENCE": 2}
@@ -545,7 +574,18 @@ def main() -> None:
 
     ref_meta = get_reference_metadata(REFERENCE_DIR)
     print(f"[Sample: {args.sample}] ClinVar={ref_meta['clinvar_date']}, GenCC={ref_meta['gencc_date']}, ACMG={ref_meta['acmg_sf_version']}")
-    gencc_moi = load_gencc_moi(gencc_tsv)
+    # A GenCC download that is an error page would leave every gene's MOI UNKNOWN and the carrier list empty
+    problem = gencc_file_problem(gencc_tsv)
+    if problem is None:
+        gencc_moi = load_gencc_moi(gencc_tsv)
+        if len(gencc_moi) < GENCC_MIN_GENES:
+            problem = f"{gencc_tsv.name} gave MOI for only {len(gencc_moi):,} genes (expected at least {GENCC_MIN_GENES:,})"
+    if problem is not None:
+        print(
+            f"ERROR: GenCC file unusable: {problem}. Fetch it again (bash scripts/setup_references.sh --refresh) and re-run Step 4.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     print(f"[MOI] Loaded curated MOI for {len(gencc_moi):,} genes.")
 
     clin_index, gene_intervals, clinvar_plp_genes = load_clinvar_index(

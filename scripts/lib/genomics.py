@@ -89,6 +89,9 @@ def resolve_gene_moi(
         if entry and entry.get("moi", "UNKNOWN") != "UNKNOWN":
             primary_gene = g
             moi = entry["moi"]
+            # On chrX an X-linked submission in the gene's MOI set wins over AD or AR ones
+            if chrom == "X" and "XL" in str(entry.get("mois_raw", "")).split(","):
+                moi = "XL"
             gencc_diseases = entry.get("gencc_diseases", "")
             break
     else:
@@ -186,16 +189,61 @@ def assess_artifact_or_common(row: dict[str, Any]) -> tuple[str, str]:
     return ("OK", "")
 
 
+# GenCC classifications, split by weight. The MOI comes from the qualifying tier; the weaker tier counts only for a
+# gene with no qualifying MOI (S0308-1: one Limited or Supportive row used to outweigh several Definitive ones).
+GENCC_QUALIFYING_CLASSIFICATIONS = frozenset({"Definitive", "Strong", "Moderate"})
+GENCC_FALLBACK_CLASSIFICATIONS = frozenset({"Supportive", "Limited"})
+GENCC_REQUIRED_COLUMNS = ("gene_symbol", "classification_title", "moi_title")
+
+
+def _gencc_moi_code(moi_title: str) -> str | None:
+    moi_low = moi_title.lower()
+    if "autosomal recessive" in moi_low:
+        return "AR"
+    if "autosomal dominant" in moi_low:
+        return "AD"
+    if "x-linked" in moi_low:
+        return "XL"
+    if "mitochondrial" in moi_low:
+        return "MT"
+    if "semidominant" in moi_low:
+        return "AD/AR"
+    if "y-linked" in moi_low:
+        return "YL"
+    return None
+
+
+def gencc_file_problem(gencc_path: Path) -> str | None:
+    """Return why `gencc_path` is not a usable GenCC submissions TSV (missing, an HTML page, wrong header), or None."""
+    if not gencc_path.exists():
+        return f"{gencc_path.name} not found"
+    with open(gencc_path, encoding="utf-8", errors="replace") as fh:
+        first = fh.readline().lstrip("\ufeff").strip()
+    if not first:
+        return f"{gencc_path.name} is empty"
+    if first.startswith("<") or "<html" in first.lower():
+        return f"{gencc_path.name} looks like an HTML page, not the GenCC TSV"
+    columns = {c.strip().strip('"') for c in first.split("\t")}
+    missing = [c for c in GENCC_REQUIRED_COLUMNS if c not in columns]
+    if missing:
+        return f"{gencc_path.name} header lacks column(s) {', '.join(missing)}"
+    return None
+
+
 def load_gencc_moi(gencc_path: Path) -> dict[str, dict[str, Any]]:
-    """Aggregate GenCC curated Mode of Inheritance per gene symbol."""
+    """Aggregate GenCC curated Mode of Inheritance per gene symbol.
+
+    The MOI set comes from Definitive, Strong and Moderate submissions; Limited and Supportive ones count only for a
+    gene with no MOI from those. `mois_raw` holds the set used, so `resolve_gene_moi` can apply the chrX rule.
+    """
     if not gencc_path.exists():
         return {}
     # Blank cells read as NaN, and str(NaN) is "nan": without fillna a row lacking a gene symbol
     # became a gene called "nan"
     df = pd.read_csv(gencc_path, sep="\t", dtype=str, low_memory=False).fillna("")
-    valid_strengths = {"Definitive", "Strong", "Moderate", "Supportive", "Limited"}
+    valid_strengths = GENCC_QUALIFYING_CLASSIFICATIONS | GENCC_FALLBACK_CLASSIFICATIONS
     gene_info: dict[str, dict[str, set[str]]] = defaultdict(
-        lambda: {"mois": set(), "diseases": set(), "classifications": set()}
+        lambda: {"mois_qualifying": set(), "mois_fallback": set(), "diseases": set()}
     )
     for _, row in df.iterrows():
         gene = str(row.get("gene_symbol", "")).strip()
@@ -204,26 +252,17 @@ def load_gencc_moi(gencc_path: Path) -> dict[str, dict[str, Any]]:
         dis = str(row.get("disease_title", "")).strip()
         if not gene or cls not in valid_strengths:
             continue
-        gene_info[gene]["classifications"].add(cls)
+        info = gene_info[gene]  # a gene whose MOIs are all unknown is still listed, as UNKNOWN
         if dis:
-            gene_info[gene]["diseases"].add(dis)
-        moi_low = moi.lower()
-        if "autosomal recessive" in moi_low:
-            gene_info[gene]["mois"].add("AR")
-        elif "autosomal dominant" in moi_low:
-            gene_info[gene]["mois"].add("AD")
-        elif "x-linked" in moi_low:
-            gene_info[gene]["mois"].add("XL")
-        elif "mitochondrial" in moi_low:
-            gene_info[gene]["mois"].add("MT")
-        elif "semidominant" in moi_low:
-            gene_info[gene]["mois"].add("AD/AR")
-        elif "y-linked" in moi_low:
-            gene_info[gene]["mois"].add("YL")
+            info["diseases"].add(dis)
+        code = _gencc_moi_code(moi)
+        if code is not None:
+            tier = "mois_qualifying" if cls in GENCC_QUALIFYING_CLASSIFICATIONS else "mois_fallback"
+            info[tier].add(code)
 
     summary: dict[str, dict[str, Any]] = {}
     for g, d in gene_info.items():
-        mois = sorted(d["mois"])
+        mois = sorted(d["mois_qualifying"] or d["mois_fallback"])
         if "AD/AR" in mois or ("AD" in mois and "AR" in mois):
             moi_cat = "AD/AR"
         elif "AD" in mois:

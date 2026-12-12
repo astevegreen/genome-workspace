@@ -730,7 +730,7 @@ def main() -> None:
         ad_acmg_hits = []
         for lbl, lst in ((male_lbl, male_hits), (fem_lbl, fem_hits)):
             for h in lst:
-                if h.get("acmg_sf") or h["moi"] in ("AD", "AD/AR"):
+                if (h.get("acmg_sf") or h["moi"] in ("AD", "AD/AR")) and not h.get("acmg_sf_biallelic_unmet"):
                     ad_acmg_hits.append({"partner": lbl, **h})
 
         novel_acmg_lofs = [
