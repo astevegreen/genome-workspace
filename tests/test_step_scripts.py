@@ -360,8 +360,8 @@ def s12(tmp_path, monkeypatch):
     monkeypatch.setattr(step12, "find_browser", lambda: "/fake/chrome")
     state: dict[str, Any] = {"calls": [], "fail": set(), "reports": reports}
 
-    def fake_render(md, pdf, browser, work_dir, footer=""):
-        state["calls"].append({"md": md.name, "dir": md.parent.name, "work": work_dir, "footer": footer})
+    def fake_render(md, pdf, browser, work_dir, footer="", banner=""):
+        state["calls"].append({"md": md.name, "dir": md.parent.name, "work": work_dir, "footer": footer, "banner": banner})
         if md.name in state["fail"]:
             raise RuntimeError("browser did not write a PDF")
         pdf.write_bytes(b"%PDF-1.4 synthetic")
@@ -374,17 +374,20 @@ def s12(tmp_path, monkeypatch):
     return state
 
 
-def test_step12_skips_without_browser(s12, monkeypatch, capsys):
+def test_step12_without_browser_says_so_and_exits_1(s12, monkeypatch, capsys):
     monkeypatch.setattr(step12, "find_browser", lambda: None)
-    assert _run(monkeypatch, step12) == 0
-    assert "Step 12 skipped" in capsys.readouterr().out and s12["calls"] == []
+    assert _run(monkeypatch, step12) == 1
+    cap = capsys.readouterr()
+    assert "Step 12 skipped" in cap.out and "no PDFs were rendered" in cap.err
+    assert "4 existing PDF(s) are older than their Markdown report" in cap.err and s12["calls"] == []
 
 
 def test_step12_renders_every_report_directory(s12, monkeypatch, tmp_path):
     assert _run(monkeypatch, step12) == 0
     assert [(c["dir"], c["md"]) for c in s12["calls"]] == [
         ("couple", "a_report.md"), ("couple", "b_report.md"), ("sampleA", "a_report.md"), ("sampleA", "b_report.md")]
-    assert s12["calls"][0]["footer"] == f"Rendered {TODAY} from couple/a_report.md"
+    assert s12["calls"][0]["footer"].endswith(f"PDF rendered {TODAY} \u00b7 from couple/a_report.md")
+    assert s12["calls"][0]["banner"] == ""
     assert all(c["work"] == tmp_path / "data" / "tmp" for c in s12["calls"])
     assert (s12["reports"] / "sampleA" / "a_report.pdf").read_bytes().startswith(b"%PDF-")
 
