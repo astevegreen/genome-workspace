@@ -49,6 +49,45 @@ THREADS="${THREADS:-4}"
 
 mkdir -p "${PROCESSED_DIR}" "${QC_DIR}" "results/reports/${LABEL}" "data/alignments/${LABEL}"
 
+# Per-step status for this run, written to results/<label>/run_status.json (temp file + mv) when the script exits, also
+# after a fatal step: ok, skipped or failed, with a short reason. Steps 9 and 10 stay non-fatal; this only records them.
+STATUS_DIR="results/${LABEL}"
+STATUS_FILE="${STATUS_DIR}/run_status.json"
+STEP_STATUS=()
+json_str() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+record_step() {  # record_step <step number> <ok|skipped|failed> <reason>
+  STEP_STATUS+=("$(printf '    "step_%02d": {"state": "%s", "reason": "%s"}' "$1" "$2" "$(json_str "$3")")")
+}
+write_run_status() {
+  local code=$?
+  trap - EXIT
+  mkdir -p "${STATUS_DIR}"
+  local tmp="${STATUS_FILE}.tmp.$$" i
+  {
+    printf '{\n  "label": "%s",\n  "run_date": "%s",\n  "exit_code": %d,\n  "steps": {\n' \
+      "$(json_str "${LABEL}")" "$(date +%F)" "${code}"
+    for i in "${!STEP_STATUS[@]}"; do
+      if [[ "${i}" -lt $((${#STEP_STATUS[@]} - 1)) ]]; then printf '%s,\n' "${STEP_STATUS[$i]}"; else printf '%s\n' "${STEP_STATUS[$i]}"; fi
+    done
+    printf '  }\n}\n'
+  } > "${tmp}" && mv -f "${tmp}" "${STATUS_FILE}"
+  exit "${code}"
+}
+trap write_run_status EXIT
+
+# Move a skipped step's old report files aside (never deleted); a same-named file already there gets a date suffix.
+set_aside_superseded() {  # set_aside_superseded <file name>...
+  local rep="results/reports/${LABEL}" sup="results/reports/${LABEL}/superseded" f dest
+  for f in "$@"; do
+    [[ -e "${rep}/${f}" ]] || continue
+    mkdir -p "${sup}"
+    dest="${sup}/${f}"
+    [[ -e "${dest}" ]] && dest="${sup}/${f%.*}.$(date +%F).${f##*.}"
+    [[ -e "${dest}" ]] && dest="${dest}.$(date +%H%M%S)"
+    mv "${rep}/${f}" "${dest}"
+  done
+}
+
 echo "============================================================"
 echo "Running pipeline for sample: ${LABEL} (${SAMPLE_ID}, sex=${SEX})"
 echo "Read-only source dir: ${RAW_DIR}"
@@ -107,43 +146,72 @@ IDENTITY_OK=1
 echo "[${LABEL}] Running Step 3 (sample identity QC: BAM vs VCF genotypes, genetic sex vs samples.tsv)..."
 if ! .venv-wsl/bin/python scripts/03_sample_identity_qc.py --sample "${LABEL}"; then
   IDENTITY_OK=0
+  record_step 3 failed "sample identity QC failed"
+else
+  record_step 3 ok ""
 fi
 
 echo "[${LABEL}] Running Step 4 (ClinVar + GenCC + ACMG SF v3.3 screening)..."
 .venv-wsl/bin/python scripts/04_carrier_screen.py --sample "${LABEL}"
+record_step 4 ok ""
 
 echo "[${LABEL}] Running Step 5 (cached gnomAD v4 + Ensembl + novel ACMG LoF rescue)..."
 .venv-wsl/bin/python scripts/05_annotate_candidates.py --sample "${LABEL}"
+record_step 5 ok ""
 
 echo "[${LABEL}] Running Step 7 (exonic CNV/SV, strict PASS gVCF coverage, PGx & CPIC Medication Card)..."
 .venv-wsl/bin/python scripts/07_deep_analysis.py --sample "${LABEL}"
+record_step 7 ok ""
 
 if [[ -f "data/reference/prs/ref_distributions.json" ]]; then
   echo "[${LABEL}] Running Step 9 (1000G-calibrated Polygenic Risk Scores)..."
-  .venv-wsl/bin/python scripts/09_polygenic_risk.py --sample "${LABEL}" \
-    || echo "[${LABEL}] Step 9 failed; an earlier polygenic risk report, if there is one, was not updated."
+  if .venv-wsl/bin/python scripts/09_polygenic_risk.py --sample "${LABEL}"; then
+    record_step 9 ok ""
+  else
+    echo "[${LABEL}] Step 9 failed; an earlier polygenic risk report, if there is one, was not updated."
+    record_step 9 failed "Step 9 exited with an error; an earlier PRS report, if any, was not updated"
+  fi
 else
+  # Not built: an old PRS report is stale, so it moves to superseded/ and Step 12 does not render it as if fresh
+  set_aside_superseded polygenic_risk_report.md polygenic_risk_report.pdf polygenic_risk_scores.tsv polygenic_risk_scores.json
+  record_step 9 skipped "PRS reference distributions not built; any earlier PRS report moved to superseded/"
   echo "[${LABEL}] PRS reference distributions not built yet (run 'bash scripts/setup_prs_references.sh' to enable Step 9)."
 fi
 
 ALIGN_FOUND="$(find "data/alignments/${LABEL}" -maxdepth 1 \( -type f -o -type l \) \( -name '*.bam' -o -name '*.cram' \) 2>/dev/null | head -n 1 || true)"
 if [[ -n "${ALIGN_FOUND}" && "${IDENTITY_OK}" -eq 0 ]]; then
   echo "[${LABEL}] SKIPPING Step 10: sample identity QC failed (see results/reports/${LABEL}/sample_identity_qc.md)." >&2
+  record_step 10 skipped "sample identity QC failed"
 elif [[ -n "${ALIGN_FOUND}" ]]; then
   echo "[${LABEL}] Alignment file detected: ${ALIGN_FOUND} (Step 3 wrote ${QC_DIR}/bam.idxstats.tsv)"
   echo "[${LABEL}] Running Step 10 (BAM blind-spot callers: ExpansionHunter, SMNCopyNumberCaller, Cyrius, T1K, UGT1A1 TA repeat, SV/phasing check)..."
-  .venv-wsl/bin/python scripts/10_bam_blind_spots.py --sample "${LABEL}" --threads "${THREADS}" \
-    || echo "[${LABEL}] Step 10 failed; earlier BAM results, if there are any, were not updated."
+  if .venv-wsl/bin/python scripts/10_bam_blind_spots.py --sample "${LABEL}" --threads "${THREADS}"; then
+    record_step 10 ok ""
+  else
+    echo "[${LABEL}] Step 10 failed; earlier BAM results, if there are any, were not updated."
+    record_step 10 failed "Step 10 exited with an error; earlier BAM results, if any, were not updated"
+  fi
 else
+  record_step 10 skipped "no alignment file linked in data/alignments/${LABEL}/; earlier BAM results kept"
   echo "[${LABEL}] No BAM/CRAM alignment file found in data/alignments/${LABEL}/ (skipping alignment-based blind-spot callers)."
 fi
 
 # Step 11 runs after Step 10 so PharmCAT gets the Cyrius CYP2D6 and T1K HLA outside calls; it skips itself without PharmCAT
 echo "[${LABEL}] Running Step 11 (PharmCAT cross-check of the medication card)..."
-.venv-wsl/bin/python scripts/11_pharmcat_crosscheck.py --sample "${LABEL}" || echo "[${LABEL}] Step 11 failed; the medication card is unaffected."
+if .venv-wsl/bin/python scripts/11_pharmcat_crosscheck.py --sample "${LABEL}"; then
+  record_step 11 ok ""
+else
+  echo "[${LABEL}] Step 11 failed; the medication card is unaffected."
+  record_step 11 failed "Step 11 exited with an error; the medication card is unaffected"
+fi
 
 echo "[${LABEL}] Running Step 12 (render every report .md to PDF)..."
-.venv-wsl/bin/python scripts/12_render_pdfs.py "${LABEL}" || echo "[${LABEL}] Step 12 failed; the Markdown reports are unaffected."
+if .venv-wsl/bin/python scripts/12_render_pdfs.py "${LABEL}"; then
+  record_step 12 ok ""
+else
+  echo "[${LABEL}] Step 12 failed; the Markdown reports are unaffected."
+  record_step 12 failed "Step 12 exited with an error; the Markdown reports are unaffected"
+fi
 
 echo "============================================================"
 if [[ "${IDENTITY_OK}" -eq 0 ]]; then

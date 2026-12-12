@@ -136,6 +136,15 @@ def make_lookup(var_vcf: Path, clinvar_vcf: Path):
     return lookup
 
 
+def load_run_status(path: Path) -> dict | None:
+    """The parsed results/<label>/run_status.json run_sample.sh wrote, or None when it is absent or unreadable."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def git_commit() -> str:
     try:
         return subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO_ROOT, capture_output=True,
@@ -231,6 +240,8 @@ def main() -> None:
             # Step 11 renames the old result to .stale before it starts and removes that once it succeeds
             "pharmcat_failed": (rep_dir / "pharmcat_crosscheck.tsv.stale").exists(),
             "run_failed": args.run_failed,
+            # What run_sample.sh recorded for each step of this run; absent when it wrote no run_status.json
+            **({"run_status": rs} if (rs := load_run_status(REPO_ROOT / "results" / label / "run_status.json")) else {}),
             "identity_qc": identity.get("status", "") if bam_usable else "FAIL",  # an unreadable QC file is a FAIL
         }
         new = build_snapshot(
