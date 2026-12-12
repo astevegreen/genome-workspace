@@ -31,7 +31,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from lib.genomics import read_sample_sex
 from lib.identity import bam_results_usable, load_bam_results
-from lib.pgx import render_pgx_medication_card
+from lib.pgx import BAM_WITHHELD_IDENTITY_QC, render_pgx_medication_card
 from lib.pharmcat import (
     REF_BLOCK_MIN_DP,
     build_outside_calls,
@@ -81,13 +81,14 @@ CARD_RENDER_COLUMNS = ("tier", "gene", "diplotype", "phenotype", "drugs", "guida
 _GENERATED = re.compile(r"^\*\*Generated:\*\* (.*?) \| \*\*Reference Basis:", re.MULTILINE)
 
 
-def refresh_card(label: str, rep_dir: Path, rows: list[dict] | None) -> bool:
+def refresh_card(label: str, rep_dir: Path, rows: list[dict] | None, bam_withheld: bool = False) -> bool:
     """Re-render pgx_medication_card.md as Step 7 (or Step 10) last wrote it, plus the PharmCAT column.
 
     The inputs are the ones that render used: the entries in pgx_medication_card.tsv, which Steps 7 and 10 write
-    from the same list in the same run, and the run date from the card's own "Generated" line. With rows=None
-    the card goes back to its render without the column. Returns False, leaving the card alone, when either
-    input is missing; the TSV is never rewritten.
+    from the same list in the same run (with each BAM-derived row's BAM run date and confidence), and the run date
+    from the card's own "Generated" line. With rows=None the card goes back to its render without the column.
+    `bam_withheld` (the identity QC kept the BAM results out) names them withheld, as Step 7 does. Returns False,
+    leaving the card alone, when either input is missing; the TSV is never rewritten.
     """
     card_md, card_tsv = rep_dir / "pgx_medication_card.md", rep_dir / "pgx_medication_card.tsv"
     if not card_md.exists() or not card_tsv.exists():
@@ -102,8 +103,11 @@ def refresh_card(label: str, rep_dir: Path, rows: list[dict] | None) -> bool:
         return False
     entries = df.to_dict("records")
     labels = card_pharmcat_labels(rows) if rows is not None else None
-    card_md.write_text(render_pgx_medication_card(label, {"run_date": m.group(1)}, entries, pharmcat=labels),
-                       encoding="utf-8")
+    withheld = BAM_WITHHELD_IDENTITY_QC if bam_withheld else None
+    card_md.write_text(
+        render_pgx_medication_card(label, {"run_date": m.group(1)}, entries, pharmcat=labels, bam_withheld=withheld),
+        encoding="utf-8",
+    )
     return True
 
 
@@ -171,7 +175,7 @@ def main() -> None:
         tail = "\n".join(lines)[-2500:].strip() or f"exit {proc.returncode}"
         print(f"[{label}] PharmCAT failed:\n{tail}", file=sys.stderr)
         # the earlier cross-check is set aside now, so the card must not point at it
-        refresh_card(label, rep_dir, None)
+        refresh_card(label, rep_dir, None, bam_withheld=bam_withheld)
         sys.exit(1)
 
     version = ""
@@ -208,7 +212,7 @@ def main() -> None:
             shutil.copy2(f, keep / f.name)
     for p in stale:
         remove_path(p)
-    if refresh_card(label, rep_dir, rows):
+    if refresh_card(label, rep_dir, rows, bam_withheld=bam_withheld):
         print(f"[{label}] Medication card updated with the PharmCAT column.")
     disagree = sum(1 for r in rows if r["status"] == "DISAGREE")
     print(f"[{label}] PharmCAT cross-check written to {rep_dir / 'pharmcat_crosscheck.md'} ({disagree} disagreement(s)).")

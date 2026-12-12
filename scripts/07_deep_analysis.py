@@ -45,8 +45,13 @@ from lib.genomics import (
     record_effective_min_dp,
     record_is_pass,
 )
-from lib.identity import load_bam_results
-from lib.pgx import interpret_pgx_profile, render_pgx_medication_card
+from lib.identity import bam_results_usable, bam_target_changed, load_bam_results
+from lib.pgx import (
+    BAM_WITHHELD_IDENTITY_QC,
+    bam_run_date_of,
+    interpret_pgx_profile,
+    render_pgx_medication_card,
+)
 
 REPO_ROOT = SCRIPT_DIR.parent
 REFERENCE_DIR = REPO_ROOT / "data" / "reference"
@@ -487,8 +492,11 @@ def main() -> None:
     pd.DataFrame(marker_rows).to_csv(
         reports_dir / "targeted_markers.tsv", sep="\t", index=False
     )
-    # Step 10 BAM calls, unless the Step 3 identity QC failed for this sample
+    # Step 10 BAM calls, unless the Step 3 identity QC failed for this sample. The card dates them with the BAM run
+    # they come from, labels them medium confidence when that run was on another alignment file than the current
+    # link's (Step 3 could not check the new file yet), and names them withheld when the identity QC failed.
     bam_payload = load_bam_results(reports_dir) or {}
+    bam_withheld = None if bam_results_usable(reports_dir) else BAM_WITHHELD_IDENTITY_QC
     sex = read_sample_sex(REPO_ROOT / "config" / "samples.tsv", args.sample)
     pgx_entries = interpret_pgx_profile(
         marker_rows,
@@ -496,8 +504,10 @@ def main() -> None:
         sex=sex,
         hla=bam_payload.get("hla_t1k"),
         ugt1a1_ta=bam_payload.get("ugt1a1_ta_repeat"),
+        bam_run_date=bam_run_date_of(bam_payload),
+        bam_medium_confidence=bool(bam_payload) and bam_target_changed(reports_dir),
     )
-    pgx_card_md = render_pgx_medication_card(args.sample, ref_meta, pgx_entries)
+    pgx_card_md = render_pgx_medication_card(args.sample, ref_meta, pgx_entries, bam_withheld=bam_withheld)
     pgx_card_path = reports_dir / "pgx_medication_card.md"
     pgx_card_path.write_text(pgx_card_md, encoding="utf-8")
     pd.DataFrame(pgx_entries).to_csv(
