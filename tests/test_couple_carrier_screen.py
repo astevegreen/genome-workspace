@@ -297,7 +297,8 @@ def _summary(**overrides: Any) -> str:
 def test_plain_summary_reassuring_path_without_bam() -> None:
     md = _summary()
     assert md.startswith("# Genetic Carrier Screening & Genome Comparison Summary (Samplea & Sampleb)")
-    assert "**very reassuring for potential offspring**" in md
+    # No BAM results: Fragile X and SMA were not assessed, so no overall statement is made
+    assert step8.NOT_ASSESSED_HEADLINE in md and "very reassuring" not in md
     assert "### Samplea's Carrier / Strong Conflicting Variants (Checked in Sampleb)\n_None identified._" in md
     assert "- **Samplea:** `ε3/ε4`" in md
     assert "- **Sampleb:** `ε3/ε3 (most common / neutral reference)`" in md
@@ -346,7 +347,9 @@ def test_plain_summary_with_findings_and_bam() -> None:
                              "gnomad_af": 0.3, "gnomad_status": "found", "artifact_reason": "BA1 common"}],
         male_bam=bam_ok, fem_bam=bam_partial,
     )
-    assert "Summary of the joint comparison" in md
+    # sampleB's BAM results lack SMA and FMR1 calls, so no overall statement is made
+    assert step8.NOT_ASSESSED_HEADLINE in md and "Summary of the joint comparison" not in md
+    assert "- SMA (SMN1/SMN2): Sampleb (not run)\n- Fragile X (FMR1): Sampleb (not called)\n" in md
     assert "**1** shared SNV/indel" in md
     assert "2 gene(s) had shared short-read structural variant calls—1 in known common/HLA regions and 1 in other loci" in md
     assert "| **ACMG SF v3.3 (84 Actionable Genes) & AD** | **2 flagged item(s)** |" in md
