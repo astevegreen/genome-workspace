@@ -230,6 +230,46 @@ def test_expansion_hunter_parses_loci_and_flags(step10, eh_setup, monkeypatch) -
     assert again["n_loci"] == 5 and len(calls) == 1
 
 
+def test_pabpn1_thresholds_are_in_expansion_hunter_gcg_units(step10) -> None:
+    """EH counts the pure GCG run (reference 6 = (GCN)10); the GCN cutoffs map down by 4 (GCN 11 = GCG 7)."""
+    t = step10.REPEAT_THRESHOLDS["PABPN1"]
+    assert (t["normal_max"], t["intermediate_max"], t["pathogenic_min"]) == (6, 6, 7)
+    assert "GCG units" in t["condition"] and "GCA interruptions not counted" in t["condition"]
+    classify = step10.classify_repeat_size
+    assert classify("PABPN1", "6/6") == ("NORMAL", 6)
+    assert classify("PABPN1", "6/7") == ("EXPANDED_PATHOGENIC_RANGE", 7)
+    # Alleles the old GCN-scale cutoffs (normal up to 10) let through as normal
+    for gt in ("6/9", "6/10", "10/10"):
+        assert classify("PABPN1", gt)[0] == "EXPANDED_PATHOGENIC_RANGE", gt
+
+
+def test_expansion_hunter_pabpn1_rows_at_gcg_6_and_7(step10, eh_setup, monkeypatch) -> None:
+    bam, fasta, work = eh_setup
+    payloads = {
+        "6_6": _eh_json({"PABPN1": _eh_locus("PABPN1", "6/6", unit="GCG")}, sex="Female"),
+        "6_7": _eh_json({"PABPN1": _eh_locus("PABPN1", "6/7", unit="GCG")}, sex="Female"),
+    }
+
+    def fake_run(cmd, **kw):
+        prefix = _arg(cmd, "--output-prefix")
+        raw = payloads[Path(prefix).parent.parent.name]  # work/<key>/expansion_hunter/s
+        Path(prefix + ".json").write_text(json.dumps(raw), encoding="utf-8")
+        return _done(cmd)
+
+    monkeypatch.setattr(step10.subprocess, "run", fake_run)
+    results = {}
+    for key in ("6_6", "6_7"):  # reference-length pair, then one allele a single GCG longer
+        results[key.replace("_", "/")] = step10.run_expansion_hunter(bam, fasta, "F", work / key, "s", 1, has_chr=False)
+
+    normal = results["6/6"]["loci"][0]
+    assert normal["classification"] == "NORMAL" and normal["max_repeat"] == 6 and results["6/6"]["n_flagged"] == 0
+    expanded = results["6/7"]["loci"][0]
+    assert expanded["classification"] == "EXPANDED_PATHOGENIC_RANGE" and expanded["max_repeat"] == 7
+    assert expanded["normal_max"] == 6 and expanded["pathogenic_min"] == 7
+    assert "GCG units" in expanded["condition"]
+    assert [r["locus"] for r in results["6/7"]["flagged"]] == ["PABPN1"]
+
+
 def test_expansion_hunter_chr_catalog_and_female(step10, eh_setup, monkeypatch) -> None:
     bam, fasta, work = eh_setup
     seen: list[list[str]] = []
