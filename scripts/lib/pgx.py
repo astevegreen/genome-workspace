@@ -6,27 +6,14 @@ import datetime
 import re
 from typing import Any
 
+from .cyp2d6_cpic import CYP2D6_ALLELE_AV, CYP2D6_AV_LABEL
 from .genomics import normalize_gt_unphased
 from .hla_traits import HLA_LOW_QUALITY, gene_display, hla_dropped, hla_slots, low_quality_alleles
 from .hla_traits import normalize_hla_allele as normalize_hla_allele  # re-exported for callers of lib.pgx
 from .ugt1a1 import counts_label, interpret_ugt1a1
 
-# CPIC 2019 consensus CYP2D6 allele activity values (PharmVar / CPIC)
-_CYP2D6_ALLELE_AV: dict[str, float] = {
-    # Normal function (1.0)
-    "*1": 1.0, "*2": 1.0, "*27": 1.0, "*33": 1.0, "*34": 1.0,
-    "*35": 1.0, "*39": 1.0, "*45": 1.0, "*46": 1.0, "*48": 1.0, "*53": 1.0,
-    # Decreased function (0.5, except *10 = 0.25 per CPIC 2019 consensus)
-    "*9": 0.5, "*10": 0.25, "*14": 0.5, "*17": 0.5, "*29": 0.5,
-    "*41": 0.5, "*49": 0.5, "*50": 0.5, "*54": 0.5, "*55": 0.5, "*59": 0.5,
-    # No function (0.0)
-    "*3": 0.0, "*4": 0.0, "*5": 0.0, "*6": 0.0, "*7": 0.0, "*8": 0.0,
-    "*11": 0.0, "*12": 0.0, "*13": 0.0, "*15": 0.0, "*18": 0.0, "*19": 0.0,
-    "*20": 0.0, "*21": 0.0, "*31": 0.0, "*36": 0.0, "*38": 0.0, "*40": 0.0,
-    "*42": 0.0, "*44": 0.0, "*47": 0.0, "*51": 0.0, "*56": 0.0, "*57": 0.0,
-    "*62": 0.0, "*68": 0.0, "*69": 0.0, "*92": 0.0, "*99": 0.0, "*100": 0.0,
-    "*101": 0.0, "*114": 0.0,
-}
+# CYP2D6 allele activity values: CPIC allele functionality table, vendored with its retrieval date
+_CYP2D6_ALLELE_AV = CYP2D6_ALLELE_AV
 
 
 def _cyp2d6_haplotype_av(hap: str) -> float | None:
@@ -102,7 +89,7 @@ def interpret_cyp2d6_cyrius(
     elif as_val <= 1.0:
         pheno = f"Intermediate Metabolizer (IM, AS={as_val:g})"
         tier = "ACTIONABLE"
-        guidance = "Reduced CYP2D6 metabolism (CPIC 2019 consensus): use codeine/tramadol with caution (monitor efficacy) and consider 25% dose reduction for TCAs / alternative to tamoxifen if clinically indicated."
+        guidance = f"Reduced CYP2D6 metabolism ({CYP2D6_AV_LABEL}): use codeine/tramadol with caution (monitor efficacy) and consider 25% dose reduction for TCAs / alternative to tamoxifen if clinically indicated."
     elif as_val <= 2.25:
         pheno = f"Normal Metabolizer (NM, AS={as_val:g})"
         tier = "NORMAL"
