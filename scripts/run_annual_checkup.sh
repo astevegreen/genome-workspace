@@ -40,6 +40,7 @@ FEMALE_LABEL=""
 LABELS=()
 FAILED=()
 COUPLE_FAILED=()  # --run-failed options for Step 8
+NOTES=()          # skipped or failed steps that don't make the run fail, one line each
 # '|| [[ -n ... ]]': read fails on a last line without a newline, which would silently drop that sample
 while IFS=$'\t' read -r label sample_id sex _rest || [[ -n "${label}" ]]; do
   label="${label%$'\r'}"
@@ -52,6 +53,12 @@ while IFS=$'\t' read -r label sample_id sex _rest || [[ -n "${label}" ]]; do
     COUPLE_FAILED+=(--run-failed "${label}")
   fi
   LABELS+=("${label}")
+  # Steps run_sample.sh recorded as skipped or failed (results/<label>/run_status.json, one step per line)
+  if [[ -f "results/${label}/run_status.json" ]]; then
+    while IFS= read -r note; do NOTES+=("${label}: ${note}"); done < <(
+      sed -n 's/^ *"step_0*\([0-9]*\)": {"state": "\(skipped\|failed\)", "reason": "\(.*\)"}.*$/step \1 \2: \3/p' \
+        "results/${label}/run_status.json")
+  fi
   if [[ "${sex}" == "M" && -z "${MALE_LABEL}" ]]; then
     MALE_LABEL="${label}"
   elif [[ "${sex}" == "F" && -z "${FEMALE_LABEL}" ]]; then
@@ -75,11 +82,17 @@ for label in "${LABELS[@]}"; do
   for failed in "${FAILED[@]}"; do
     [[ "${failed}" == "${label}" ]] && RUN_FAILED="--run-failed"
   done
-  .venv-wsl/bin/python scripts/13_annual_snapshot.py --sample "${label}" ${RUN_FAILED:+"${RUN_FAILED}"} || echo "[${label}] Step 13 failed; the other reports are unaffected."
+  .venv-wsl/bin/python scripts/13_annual_snapshot.py --sample "${label}" ${RUN_FAILED:+"${RUN_FAILED}"} || {
+    echo "[${label}] Step 13 failed; the other reports are unaffected."
+    NOTES+=("${label}: step 13 failed: the snapshot and changes_since_last_run.md were not updated")
+  }
 done
 
 # Last, so the PDFs include the couple reports and Step 13's changes_since_last_run.md
-.venv-wsl/bin/python scripts/12_render_pdfs.py || echo "Step 12 failed; the Markdown reports are unaffected."
+.venv-wsl/bin/python scripts/12_render_pdfs.py || {
+  echo "Step 12 failed; the Markdown reports are unaffected."
+  NOTES+=("all samples: step 12 (final PDF render) failed: the Markdown reports are unaffected")
+}
 
 echo "============================================================"
 if [[ "${#FAILED[@]}" -gt 0 ]]; then
@@ -87,5 +100,11 @@ if [[ "${#FAILED[@]}" -gt 0 ]]; then
   printf '  - %s\n' "${FAILED[@]}" >&2
   echo "Fix the cause (see the output above) and re-run." >&2
   exit 1
+fi
+if [[ "${#NOTES[@]}" -gt 0 ]]; then
+  echo "Annual checkup complete, but these steps were skipped or failed:"
+  printf '  - %s\n' "${NOTES[@]}"
+  echo "Reports are in results/reports/."
+  exit 0
 fi
 echo "Annual checkup complete! Reports are in results/reports/."

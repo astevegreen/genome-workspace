@@ -252,7 +252,8 @@ def test_annual_checkup_steps_12_and_13_failures_are_not_fatal(annual):
     assert proc.returncode == 0, proc.stderr + proc.stdout
     assert sum(line.startswith("13_annual_snapshot.py") for line in _log(annual)) == 2
     assert _log(annual)[-1] == "12_render_pdfs.py "
-    assert "Annual checkup complete" in proc.stdout
+    assert "Annual checkup complete, but these steps were skipped or failed:" in proc.stdout
+    assert "  - synth_a: step 13 failed" in proc.stdout and "  - all samples: step 12" in proc.stdout
 
 
 def test_annual_checkup_runs_everything_after_a_failed_sample_and_exits_1(annual):
@@ -269,6 +270,111 @@ def test_annual_checkup_runs_everything_after_a_failed_sample_and_exits_1(annual
     assert "  - synth_a\n" in proc.stderr and "  - synth_b" not in proc.stderr
     assert "  - couple screening (Step 8)" in proc.stderr
     assert "Annual checkup complete" not in proc.stdout
+
+
+def test_annual_checkup_final_line_lists_steps_run_sample_recorded_as_skipped_or_failed(annual):
+    # a run_sample.sh stand-in that records Step 9 skipped and Step 12 failed for synth_a, as the real one does
+    _exe(annual["root"] / "scripts" / "run_sample.sh", STUB_RUN_SAMPLE + """
+mkdir -p "results/$1"
+cat > "results/$1/run_status.json" <<'JSON'
+{
+  "label": "x",
+  "steps": {
+    "step_07": {"state": "ok", "reason": ""},
+    "step_09": {"state": "skipped", "reason": "PRS reference distributions not built"},
+    "step_12": {"state": "failed", "reason": "Step 12 exited with an error"}
+  }
+}
+JSON
+""")
+    proc = _run(annual, "run_annual_checkup.sh")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert "Annual checkup complete, but these steps were skipped or failed:" in proc.stdout
+    assert "  - synth_a: step 9 skipped: PRS reference distributions not built" in proc.stdout
+    assert "  - synth_b: step 12 failed: Step 12 exited with an error" in proc.stdout
+    assert "step 7" not in proc.stdout
+
+
+# ---------------------------------------------------------------- run_status.json (W-15)
+
+def _status(tree, label: str = "synth_a") -> dict:
+    import json
+    return json.loads((tree["root"] / "results" / label / "run_status.json").read_text(encoding="utf-8"))
+
+
+def test_run_status_records_skipped_step_9_and_failed_step_12_and_sets_the_old_prs_report_aside(tree):
+    rep = tree["root"] / "results" / "reports" / "synth_a"
+    rep.mkdir(parents=True)
+    (rep / "polygenic_risk_report.md").write_text("old synthetic prs", encoding="utf-8")
+    (rep / "polygenic_risk_report.pdf").write_text("old synthetic pdf", encoding="utf-8")
+    (rep / "other_report.md").write_text("keep", encoding="utf-8")
+    sup = rep / "superseded"
+    sup.mkdir()
+    (sup / "polygenic_risk_report.md").write_text("an earlier set-aside copy", encoding="utf-8")
+    proc = _run(tree, "run_sample.sh", "synth_a", fail="12")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    steps = _status(tree)["steps"]
+    assert steps["step_09"]["state"] == "skipped" and "superseded" in steps["step_09"]["reason"]
+    assert steps["step_10"]["state"] == "skipped"
+    assert steps["step_12"]["state"] == "failed"
+    assert [steps[k]["state"] for k in ("step_03", "step_04", "step_05", "step_07", "step_11")] == ["ok"] * 5
+    assert _status(tree)["exit_code"] == 0 and _status(tree)["run_date"]
+    assert not (rep / "polygenic_risk_report.md").exists() and not (rep / "polygenic_risk_report.pdf").exists()
+    assert (rep / "other_report.md").exists()
+    assert (sup / "polygenic_risk_report.pdf").read_text(encoding="utf-8") == "old synthetic pdf"
+    # the earlier copy is not overwritten; the new one gets a date suffix
+    assert (sup / "polygenic_risk_report.md").read_text(encoding="utf-8") == "an earlier set-aside copy"
+    dated = [p for p in sup.glob("polygenic_risk_report.*.md")]
+    assert len(dated) == 1 and dated[0].read_text(encoding="utf-8") == "old synthetic prs"
+    assert not list((tree["root"] / "results" / "synth_a").glob("*.tmp*"))
+
+
+def test_run_status_records_a_step_that_ran_and_a_fatal_failure(tree):
+    _with_bam_and_prs(tree)
+    ok = _run(tree, "run_sample.sh", "synth_a")
+    assert ok.returncode == 0
+    assert {v["state"] for v in _status(tree)["steps"].values()} == {"ok"}
+    bad = _run(tree, "run_sample.sh", "synth_a", fail="05")
+    assert bad.returncode != 0
+    status = _status(tree)
+    assert status["exit_code"] == bad.returncode and "step_07" not in status["steps"]
+
+
+def _step13_snapshot_meta(tmp_path, monkeypatch, status_text):
+    """Run Step 13's main() on a fake repo with no tracked variants; return the written snapshot's meta."""
+    import importlib.util
+    import json
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    spec = importlib.util.spec_from_file_location("step13_run_status", SCRIPTS / "13_annual_snapshot.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    label = "sample_a"
+    for rel in (f"data/processed/{label}/snp_indel.variants.norm.vcf.gz", "data/reference/clinvar_GRCh38.norm.vcf.gz"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(b"")
+    if status_text is not None:
+        (tmp_path / "results" / label).mkdir(parents=True)
+        (tmp_path / "results" / label / "run_status.json").write_text(status_text, encoding="utf-8")
+    monkeypatch.setattr(mod, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(mod, "extract_tracked_variants", lambda *a, **k: {})
+    monkeypatch.setattr(mod, "get_reference_metadata", lambda *a, **k: {})
+    monkeypatch.setattr(mod, "make_lookup", lambda *a, **k: (lambda *x, **y: None))
+    monkeypatch.setattr(sys, "argv", ["13", "--sample", label])
+    mod.main()
+    snaps = list((tmp_path / "data" / "snapshots" / label).glob("*.json"))
+    assert len(snaps) == 1
+    return json.loads(snaps[0].read_text(encoding="utf-8"))["meta"]
+
+
+def test_step_13_puts_run_status_in_meta(tmp_path, monkeypatch):
+    status = '{"steps": {"step_09": {"state": "skipped", "reason": "synthetic"}}}'
+    meta = _step13_snapshot_meta(tmp_path, monkeypatch, status)
+    assert meta["run_status"]["steps"]["step_09"]["state"] == "skipped"
+    assert meta["run_failed"] is False
+
+
+def test_step_13_meta_has_no_run_status_when_the_file_is_absent(tmp_path, monkeypatch):
+    assert "run_status" not in _step13_snapshot_meta(tmp_path, monkeypatch, None)
 
 
 # ---------------------------------------------------------------- setup_references.sh
