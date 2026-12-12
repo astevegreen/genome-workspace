@@ -361,8 +361,8 @@ def test_step8_sex_qc_without_any_x_contig_is_unknown(tmp_path: Path) -> None:
 def test_step8_plain_summary_names_the_partner_with_bam_results() -> None:
     bam = {"smn": {"status": "OK", "smn1_cn": 2, "smn2_cn": 2, "is_carrier": False, "interpretation": "typical"}}
     md = _summary(male_bam=None, fem_bam=bam)
-    assert "run on Sampleb's 30x WGS alignment only (no BAM results for Samplea)" in md
-    assert "only Sampleb's calls have been audited" in md
+    assert "run on sampleB's 30x WGS alignment only (no BAM results for sampleA)" in md
+    assert "only sampleB's calls have been audited" in md
     both = _summary(male_bam=bam, fem_bam=bam)
     assert "run on both 30x WGS alignments" in both and "all have now been audited" in both
 
@@ -389,13 +389,13 @@ def test_step8_carrier_gene_without_cds_entry_gets_a_not_checked_row(
 def test_step8_low_depth_apoe_reference_is_no_call() -> None:
     tm = _tm_merged().assign(status_sampleA="REF_LOW_DP", status_sampleB="REF_CONFIRMED")
     md = _summary(tm_merged=tm)
-    assert "- **Samplea:** `Unresolved" in md and "- **Sampleb:** `ε3/ε3" in md
+    assert "- **sampleA:** `Unresolved" in md and "- **sampleB:** `ε3/ε3" in md
 
 
 def test_step8_partner_without_bam_still_needs_fmr1_and_smn1_tests() -> None:
     bam = {"smn": {"status": "OK", "smn1_cn": 2, "smn2_cn": 2, "is_carrier": False, "interpretation": "typical"}}
     note = "has no BAM results, so still needs the *SMN1* test and, as the female partner, the *FMR1* test."
-    assert _summary(male_bam=bam).count(f"**Sampleb** {note}") == 2
+    assert _summary(male_bam=bam).count(f"**sampleB** {note}") == 2
     assert note not in _summary(male_bam=bam, fem_bam=bam)
 
 
@@ -408,5 +408,5 @@ def test_step8_reports_name_a_failed_run(tmp_path: Path, monkeypatch: pytest.Mon
         step8.main()
         for name in ("couple_carrier_screening_report.md", "plain_language_summary.md"):
             md = (out / name).read_text(encoding="utf-8")
-            assert "the latest run for Sampleb did not finish cleanly" in md
+            assert "the latest run for sampleB did not finish cleanly" in md
     assert "Pipeline run failed" not in _summary()

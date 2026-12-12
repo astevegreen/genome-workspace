@@ -197,3 +197,6 @@ def test_rerender_keeps_original_date_and_marks_tiers(tmp_path: Path, monkeypatc
     assert "- **`GENEAR`**: sampleA=1 SNV (1 LOW_CONFIDENCE) / 0 SV; sampleB=1 SNV / 0 SV" in report
     assert "- **`GENEAD`** (AD): sampleA=1 SNV / 0 SV; sampleB=1 SNV (1 LOW_CONFIDENCE) / 0 SV" in report
     assert "| **Other Repeat Expansions (9 GRCh38 Loci)** |" in report
+    # One case for each partner throughout both reports
+    assert "Samplea" not in report + plain and "Sampleb" not in report + plain
+    assert "| **sampleA** | M | M | PASS |" in report
