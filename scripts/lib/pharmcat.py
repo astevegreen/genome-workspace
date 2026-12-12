@@ -16,6 +16,7 @@ from typing import Any
 import pysam
 
 from lib.hla_traits import hla_dropped, hla_slots, is_null_allele
+from lib.pgx import identity_title_prefix, report_header
 from lib.ugt1a1 import UGT1A1_CHROM, UGT1A1_TA_POS, counts_label
 
 REF_BLOCK_MIN_DP = 10  # same 10x floor the card uses for G6PD reference calls
@@ -496,11 +497,21 @@ def card_pharmcat_labels(rows: list[dict[str, Any]]) -> dict[str, str]:
     return {str(r["gene"]): CARD_PHARMCAT_LABEL[r["status"]] for r in rows if r["status"] in CARD_PHARMCAT_LABEL}
 
 
-def render_crosscheck_report(sample: str, rows: list[dict[str, Any]], meta: dict[str, Any]) -> str:
+def render_crosscheck_report(
+    sample: str,
+    rows: list[dict[str, Any]],
+    meta: dict[str, Any],
+    identity_qc: dict[str, Any] | None = None,
+    versions: dict[str, Any] | None = None,
+) -> str:
+    """Step 11's markdown report. Under the title: lib.versions.header_block with meta's run date and the identity
+    line from `identity_qc` (as on the medication card; None leaves the line out, {} reads "not run"), and the
+    "IDENTITY CHECK FAILED - " title prefix on a VCF sex-check MISMATCH. `versions` defaults to collect_versions()."""
     counts = {s: sum(1 for r in rows if r["status"] == s) for s in STATUS_ORDER}
     md = [
-        f"# PharmCAT Cross-Check of the Medication Card — {sample.title()}",
+        f"# {identity_title_prefix(identity_qc)}PharmCAT Cross-Check of the Medication Card — {sample.title()}",
         "",
+        report_header(sample, identity_qc, meta.get("run_date"), versions),
         f"**Run date:** {meta.get('run_date', '')} | **PharmCAT:** {meta.get('pharmcat_version', 'unknown')} | "
         f"**Input:** {meta.get('variant_records', 0)} PGx-region variant records + {meta.get('reference_fills', 0)} "
         f"gVCF-confirmed reference calls (0/0 blocks at >= {meta.get('min_dp', REF_BLOCK_MIN_DP)}x)",
