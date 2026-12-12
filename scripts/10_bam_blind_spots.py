@@ -42,6 +42,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from lib.genomics import get_reference_metadata, normalize_gt_unphased, read_sample_sex
 from lib.hla_traits import interpret_hla_associations
 from lib.identity import bam_verified, identity_line, load_identity_qc
+from lib.versions import header_block
 from lib.pgx import (
     HLA_PGX_GENES,
     bam_run_date_of,
@@ -1014,9 +1015,12 @@ def render_bam_report(
     ugt_res: dict[str, Any] | None = None,
     identity_qc: dict[str, Any] | None = None,
     rerender: dict[str, Any] | None = None,
+    versions: dict[str, Any] | None = None,
 ) -> str:
     """The Step 10 report. rerender, set when the alignment was not readable this run, holds the date of the BAM
-    run whose results are shown ('bam_run_date') and the payload keys taken as that run stored them ('stored')."""
+    run whose results are shown ('bam_run_date') and the payload keys taken as that run stored them ('stored').
+    versions heads the report (lib.versions.header_block); None collects the current ones. Step 10 stores no
+    versions in its JSON, so a re-render is headed with the current versions too."""
     today = datetime.date.today().isoformat()
     if rerender:
         bam_date = rerender["bam_run_date"]
@@ -1040,12 +1044,20 @@ def render_bam_report(
                else "no cached caller output to re-read")
         return [f"_From the {rerender['bam_run_date']} BAM run: {why}, so it is shown as that run stored it._", ""]
 
+    # The title is flagged only when the VCF sex check failed (W-24); other identity results show in the header
+    vcf_sex_failed = ((identity_qc or {}).get("sex_check") or {}).get("vcf", {}).get("status") == "MISMATCH"
+    prefix = "IDENTITY CHECK FAILED - " if vcf_sex_failed else ""
     md = [
-        f"# BAM-Based Blind-Spot & Read-Level Verification Report — {sample_label.title()}",
+        f"# {prefix}BAM-Based Blind-Spot & Read-Level Verification Report — {sample_label.title()}",
+        "",
+        header_block(
+            sample_label,
+            identity_line=identity_line(identity_qc) + " (details: `sample_identity_qc.md`)",
+            versions=versions,
+            run_date=today,
+        ).rstrip("\n"),
         "",
         *header,
-        "",
-        identity_line(identity_qc) + " (details: `sample_identity_qc.md`)",
         "",
         "> **Clinical Disclaimer:** Research-grade BAM bioinformatics analysis (ExpansionHunter, SMNCopyNumberCaller, Cyrius, T1K). "
         "Confirm any actionable or reproductive finding via a CLIA-certified clinical laboratory before medical decisions.",
