@@ -483,7 +483,7 @@ def test_g6pd_mt_rnr1_interpretation_is_sex_and_ploidy_aware() -> None:
 def test_hla_t1k_parsing_and_cpic_risk_alleles(tmp_path: Path) -> None:
     assert normalize_hla_allele("HLA-B*57:01:01") == "HLA-B*57:01"
     assert normalize_hla_allele("B*58:01") == "HLA-B*58:01"
-    assert normalize_hla_allele("HLA-A*24:09N") == "HLA-A*24:09"
+    assert normalize_hla_allele("HLA-A*24:09N") == "HLA-A*24:09N"  # a null allele keeps its N (W-03)
     assert normalize_hla_allele("HLA-A*02") is None
     assert normalize_hla_allele(".") is None
 

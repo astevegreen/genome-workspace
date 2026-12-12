@@ -15,7 +15,7 @@ from typing import Any
 
 import pysam
 
-from lib.pgx import hla_slots
+from lib.hla_traits import hla_dropped, hla_slots, is_null_allele
 from lib.ugt1a1 import UGT1A1_CHROM, UGT1A1_TA_POS, counts_label
 
 REF_BLOCK_MIN_DP = 10  # same 10x floor the card uses for G6PD reference calls
@@ -202,11 +202,15 @@ def cyrius_to_outside(genotype: str | None) -> str | None:
 
 
 def hla_to_outside(hla: dict[str, Any] | None, gene: str) -> str | None:
-    """Two-field T1K diplotype for an outside call ('*57:01/*07:02'); None when a slot is tied or untyped."""
+    """Two-field T1K diplotype for an outside call ('*57:01/*07:02').
+
+    None when a slot is tied, untyped or a null allele, or when T1K dropped the second allele: one
+    kept allele must not be passed on as homozygous.
+    """
     if not hla or hla.get("status") != "OK":
         return None
     slots = hla_slots(hla, gene)
-    if not slots or any(len(c) > 1 for c, _ in slots):
+    if not slots or hla_dropped(hla, gene) or any(len(c) > 1 or is_null_allele(c[0]) for c, _ in slots):
         return None
     alleles = [c[0].removeprefix(gene) for c, _ in slots]
     if len(alleles) == 1:
