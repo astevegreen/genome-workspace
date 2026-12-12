@@ -201,6 +201,56 @@ def test_run_sample_reads_a_samples_tsv_with_windows_line_endings(tree):
     assert (tree["root"] / "data" / "processed" / "synth_a" / "sv.vcf.gz").exists()
 
 
+def test_run_sample_keeps_later_columns_when_a_field_is_empty(tree):
+    tsv = tree["root"] / "config" / "samples.tsv"
+    row = _sample_row("synth_a", "", tree["raw"])  # empty sex field
+    tsv.write_text(HEADER + "\n" + row + "\n", encoding="utf-8", newline="\n")
+    proc = _run(tree, "run_sample.sh", "synth_a")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert "(SYN_SYNTH_A, sex=)" in proc.stdout
+    assert (tree["root"] / "data" / "processed" / "synth_a" / "sv.vcf.gz").exists()
+
+
+def test_run_sample_reuses_the_raw_copy_until_the_source_changes(tree):
+    processed = tree["root"] / "data" / "processed" / "synth_a"
+    assert _run(tree, "run_sample.sh", "synth_a").returncode == 0
+    assert (processed / "sv.vcf.gz.src").exists()
+    again = _run(tree, "run_sample.sh", "synth_a")
+    assert "[synth_a:sv] Already indexed" in again.stdout
+    assert "Already normalized" in again.stdout
+    src = tree["raw"] / "synth_a.snp.vcf"
+    src.write_text(SYNTH_VCF + "1\t200\t.\tC\tT\t50\tPASS\t.\n", encoding="utf-8", newline="\n")
+    changed = _run(tree, "run_sample.sh", "synth_a")
+    assert "[synth_a:snp_indel.genome] Source VCF is new or changed" in changed.stdout
+    assert "[synth_a:sv] Already indexed" in changed.stdout
+    assert "Running bcftools norm" in changed.stdout or "Extracting variant-only VCF" in changed.stdout
+
+
+def test_run_sample_recopies_a_copy_that_has_no_source_record(tree):
+    assert _run(tree, "run_sample.sh", "synth_a").returncode == 0
+    (tree["root"] / "data" / "processed" / "synth_a" / "cnv.vcf.gz.src").unlink()
+    proc = _run(tree, "run_sample.sh", "synth_a")
+    assert "[synth_a:cnv] Source VCF is new or changed" in proc.stdout
+
+
+def test_run_sample_keeps_the_copy_when_the_source_is_unreadable(tree):
+    processed = tree["root"] / "data" / "processed" / "synth_a"
+    assert _run(tree, "run_sample.sh", "synth_a").returncode == 0
+    (tree["raw"] / "synth_a.sv.vcf").rename(tree["raw"] / "moved.vcf")
+    proc = _run(tree, "run_sample.sh", "synth_a")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert "[synth_a:sv] WARNING: source VCF not readable" in proc.stderr
+    assert (processed / "sv.vcf.gz").exists() and (processed / "sv.vcf.gz.tbi").exists()
+    assert (processed / "sv.vcf.gz.src").exists()
+
+
+def test_run_sample_unreadable_source_without_a_copy_still_fails(tree):
+    (tree["raw"] / "synth_a.sv.vcf").unlink()
+    proc = _run(tree, "run_sample.sh", "synth_a")
+    assert proc.returncode == 1
+    assert "Cannot read" in proc.stderr
+
+
 # ---------------------------------------------------------------- run_annual_checkup.sh
 
 @pytest.fixture
