@@ -354,3 +354,6 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       only unexpected skips. Recommend Option 2, as a small later fix.
     - The section 3 HLA line on the card still suggests running `setup_bam_tools.sh` when BAM results are withheld for
       identity QC. Option 1: leave. Option 2: reword in a later item. Recommend Option 2.
+21. [ ] **Step 8: male chrX hits in the pseudoautosomal regions.** A male partner's chrX ClinVar P/LP hit inside a
+    pseudoautosomal region is neither listed by Step 8 nor checked in the partner: the partner check skips chrX, and
+    the male X-linked list (F-06, #86) leaves out PAR hits because he is not hemizygous there. A gap from before F-06.
