@@ -233,6 +233,24 @@ def test_run_sample_recopies_a_copy_that_has_no_source_record(tree):
     assert "[synth_a:cnv] Source VCF is new or changed" in proc.stdout
 
 
+def test_run_sample_keeps_the_copy_when_the_source_is_unreadable(tree):
+    processed = tree["root"] / "data" / "processed" / "synth_a"
+    assert _run(tree, "run_sample.sh", "synth_a").returncode == 0
+    (tree["raw"] / "synth_a.sv.vcf").rename(tree["raw"] / "moved.vcf")
+    proc = _run(tree, "run_sample.sh", "synth_a")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert "[synth_a:sv] WARNING: source VCF not readable" in proc.stderr
+    assert (processed / "sv.vcf.gz").exists() and (processed / "sv.vcf.gz.tbi").exists()
+    assert (processed / "sv.vcf.gz.src").exists()
+
+
+def test_run_sample_unreadable_source_without_a_copy_still_fails(tree):
+    (tree["raw"] / "synth_a.sv.vcf").unlink()
+    proc = _run(tree, "run_sample.sh", "synth_a")
+    assert proc.returncode == 1
+    assert "Cannot read" in proc.stderr
+
+
 # ---------------------------------------------------------------- run_annual_checkup.sh
 
 @pytest.fixture

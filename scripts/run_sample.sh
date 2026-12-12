@@ -113,9 +113,16 @@ index_raw_vcf() {
         && "$(cat "${src_record}")" == "${src_now}" ]]; then
     reuse=1
   fi
-  if [[ "${reuse}" -eq 1 ]]; then
+  if [[ "${reuse}" -eq 0 && -z "${src_now}" && -f "${out_gz}" && -f "${out_gz}.tbi" ]]; then
+    # Source unreachable (the raw VCFs sit on a network drive): keep the working copy and its record as they are.
+    echo "[${LABEL}:${tag}] WARNING: source VCF not readable (${raw_path}); reusing the existing copy, which may be out of date" >&2
+  elif [[ "${reuse}" -eq 1 ]]; then
     echo "[${LABEL}:${tag}] Already indexed: ${out_gz}"
   else
+    if [[ ! -r "${raw_path}" ]]; then
+      echo "ERROR: Cannot read ${raw_path}" >&2
+      exit 1
+    fi
     if [[ -f "${out_gz}" ]]; then
       echo "[${LABEL}:${tag}] Source VCF is new or changed (or has no recorded size and date); re-copying: ${out_gz}"
       [[ "${tag}" == "snp_indel.genome" ]] && SNP_RECOPIED=1
