@@ -305,8 +305,8 @@ def restratify_comphet(buckets: dict[str, list[dict[str, Any]]]) -> list[str]:
 def render_variant_table(rows: list[dict[str, Any]], include_filter_reason: bool = False) -> str:
     if not rows:
         return "_None identified._\n"
-    header = "| Gene | Variant (GRCh38) | rsID | GT / Zyg | QC (DP/GQ/AB) | ClinVar Sig (Stars) | MOI | gnomAD v4 AF (Popmax) | Condition(s) |"
-    sep = "|---|---|---|---|---|---|---|---|---|"
+    header = "| Gene | Variant (GRCh38) | rsID | ClinVar ID | GT / Zyg | QC (DP/GQ/AB) | ClinVar Sig (Stars) | MOI | gnomAD v4 AF (Popmax) | Condition(s) |"
+    sep = "|---|---|---|---|---|---|---|---|---|---|"
     if include_filter_reason:
         header += " Filter Reason |"
         sep += "---|"
@@ -328,8 +328,10 @@ def render_variant_table(rows: list[dict[str, Any]], include_filter_reason: bool
         pos_str = f"`{r['chrom']}:{r['pos']} {r['ref']}>{r['alt']}`"
         if len(pos_str) > 36:
             pos_str = f"`{r['chrom']}:{r['pos']} {r['ref'][:8]}..>{r['alt'][:8]}..`"
+        # Step 4 stores the ClinVar Variation ID as the ClinVar record's ID; "-" when absent
+        cv_id = md_cell(str(r.get("clinvar_id") or "").strip()) if r.get("clinvar_id") not in (None, "", ".") else "-"
         row_str = (
-            f"| **{r['gene'] or '.'}**{acmg}{comp} | {pos_str} | {r['rsid']} | "
+            f"| **{r['gene'] or '.'}**{acmg}{comp} | {pos_str} | {r['rsid']} | {cv_id} | "
             f"`{r['gt']}` ({r['zygosity']}) | {qc_str} | {clnsig} ({stars}) | "
             f"{r['moi']} | {af_str} | {md_cell(cond)} |"
         )

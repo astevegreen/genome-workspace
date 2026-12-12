@@ -269,6 +269,21 @@ def test_render_variant_table_row_formatting() -> None:
     assert len(cond) == 80 and cond.endswith("...")
 
 
+def test_render_variant_table_clinvar_id_column() -> None:
+    out = step5.render_variant_table([
+        _row(clinvar_id="12345"), _row(clinvar_id=None), _row(clinvar_id="."), _row(clinvar_id="9|8"), _row(),
+    ])
+    lines = out.rstrip("\n").split("\n")
+    header = [c.strip() for c in lines[0].strip("|").split("|")]
+    assert header[2:4] == ["rsID", "ClinVar ID"]
+    assert lines[1].count("---") == len(header)
+    cells = [[c.strip() for c in ln.strip("|").split("|")] for ln in lines[2:3]]
+    assert cells[0][3] == "12345"
+    assert " | . | - | `0/1`" in lines[3] and " | . | - | `0/1`" in lines[4]
+    assert " | . | - | `0/1`" in lines[6]
+    assert "9\\|8" in lines[5]
+
+
 def test_render_variant_table_filter_reason_column() -> None:
     out = step5.render_variant_table([_row(artifact_reason="BA1 common AF")], include_filter_reason=True)
     lines = out.rstrip("\n").split("\n")
