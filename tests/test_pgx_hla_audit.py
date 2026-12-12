@@ -338,7 +338,7 @@ def test_card_without_alerts_or_bam_calls() -> None:
     entry = {"gene": "TESTG", "tier": "NORMAL", "diplotype": "*1/*1", "phenotype": "Normal", "drugs": "None", "guidance": "None"}
     md = render_pgx_medication_card("synthetic sample", {}, [entry])
     assert "— Synthetic Sample" in md
-    assert "_No actionable or moderate CPIC Tier-1 variants identified" in md
+    assert "_No actionable or moderate CPIC variants were found in the genes that could be fully called._" in md
     assert "| **NORMAL** | **TESTG** | `*1/*1` |" in md
     assert "Uploading BAM/CRAM files unlocks" in md
     assert "run `scripts/setup_bam_tools.sh` (installs T1K)" in md
