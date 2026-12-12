@@ -123,7 +123,9 @@ def main() -> None:
         elif bam is not None and prev_bam.get("status") not in (None, "NOT_CHECKED"):
             bam_check = {**prev_bam, "carried_over": True, "reason": reason}
             if (previous.get("sex_check") or {}).get("bam"):
-                sex_check["bam"] = previous["sex_check"]["bam"]
+                prev_sex = previous["sex_check"]["bam"]
+                # The carried-over reading was judged against the sex declared then: judge it against today's.
+                sex_check["bam"] = {**prev_sex, "status": sex_status(declared, prev_sex.get("inferred"))}
         else:
             bam_check = {"status": "NOT_CHECKED", "reason": reason}
         print(f"[{label}] BAM not checked: {reason}.")

@@ -891,7 +891,12 @@ def interpret_pgx_profile(
         if cyrius_cyp2d6 and cyrius_cyp2d6.get("status") == "OK":
             raw_cn = cyrius_cyp2d6.get("total_cn_raw")
             cn_txt = f", Total_CN_raw={raw_cn}" if raw_cn is not None else ""
-            cyrius_note = f" (BAM Cyrius returned no-call{cn_txt}{bam_when_txt}; confirm CNVs/hybrids clinically)"
+            cy_gt = str(cyrius_cyp2d6.get("genotype") or "").strip().lower()
+            if cy_gt in ("", "none", "no_call", "."):
+                cy_what = "returned no-call"
+            else:
+                cy_what = f"returned a genotype that failed its filter ({cyrius_cyp2d6.get('filter') or 'no filter value'})"
+            cyrius_note = f" (BAM Cyrius {cy_what}{cn_txt}{bam_when_txt}; confirm CNVs/hybrids clinically)"
         d_2d6 = _d("rs3892097")
         if d_2d6 is not None:
             if d_2d6 >= 1:
