@@ -136,10 +136,17 @@ def t1k_input_bam(cram: Path, coord_fa: Path, out_dir: Path, reference: Path | N
         [exe, "cat", "-o", str(final), str(mapped), str(unmapped)],
         [exe, "index", str(final)],
     ]
-    for cmd in steps:
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-        if proc.returncode != 0:
-            raise RuntimeError(f"{' '.join(cmd[:2])} failed while preparing T1K input: {proc.stderr.strip()[-400:]}")
-    mapped.unlink(missing_ok=True)
-    unmapped.unlink(missing_ok=True)
+    try:
+        for cmd in steps:
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            if proc.returncode != 0:
+                raise RuntimeError(f"{' '.join(cmd[:2])} failed while preparing T1K input: {proc.stderr.strip()[-400:]}")
+    except BaseException:
+        # A failed or interrupted extract leaves partial BAMs (the unmapped one runs to gigabytes): remove them all
+        for p in (final, Path(f"{final}.bai"), Path(f"{final}.csi")):
+            p.unlink(missing_ok=True)
+        raise
+    finally:
+        mapped.unlink(missing_ok=True)
+        unmapped.unlink(missing_ok=True)
     return final

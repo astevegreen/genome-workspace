@@ -300,9 +300,6 @@ def test_phasing_pair_uses_the_alignments_name_for_mt(step10, tmp_path: Path) ->
     assert len(rows) == 1
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError,
-                   reason="For the owner: a phasing pair on a contig the alignment lacks under any name raises "
-                   "ValueError and stops Step 10; the fix needs the owner's verdict name.")
 def test_phasing_pair_on_a_missing_contig_does_not_crash(step10, tmp_path: Path) -> None:
     rep = tmp_path / "rep"
     rep.mkdir()
@@ -313,7 +310,9 @@ def test_phasing_pair_on_a_missing_contig_does_not_crash(step10, tmp_path: Path)
         encoding="utf-8",
     )
     bam = _write_bam(tmp_path / "nomt.bam", [("1", 10_000)])
-    assert len(step10.check_candidate_phasing(bam, rep, has_chr=False)) == 1
+    (row,) = step10.check_candidate_phasing(bam, rep, has_chr=False)
+    assert row["phase_verdict"] == "CONTIG_NOT_IN_ALIGNMENT" and row["distance_bp"] == 40
+    assert row["shared_read_pairs"] == 0
 
 
 def test_main_does_not_leave_stale_tsvs(step10, tmp_path: Path, monkeypatch) -> None:

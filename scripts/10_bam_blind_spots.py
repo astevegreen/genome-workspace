@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime
+import hashlib
 import json
 import os
 import shutil
@@ -232,6 +233,10 @@ def alignment_contig(raw_chrom: str, has_chr: bool, refs: Any) -> str:
     return chrom
 
 
+# Verdict for an SV row or a phasing pair whose chromosome the alignment has under no name: nothing to read there
+CONTIG_NOT_IN_ALIGNMENT = "CONTIG_NOT_IN_ALIGNMENT"
+
+
 def _set_aside(*paths: Path) -> None:
     """Rename failed or unreadable caller outputs to <name>.failed.
 
@@ -255,6 +260,11 @@ def _load_json_dict(path: Path) -> dict[str, Any] | None:
 def _one_line(text: Any) -> str:
     """Collapse a caller's stderr tail to one line, so it cannot break the report's markdown."""
     return " ".join(str(text).split())
+
+
+def _na(value: Any, unit: str = "") -> str:
+    """A report cell for a number that may be missing (an SV on a contig the alignment lacks has none)."""
+    return "n/a" if value is None else f"{value}{unit}"
 
 
 def find_tool(name: str) -> str | None:
@@ -286,11 +296,14 @@ def run_expansion_hunter(
     if cram_problem:
         return {"status": "UNSUPPORTED_CRAM", "error": cram_problem}
 
-    tools_dir = Path(os.environ.get("WGS_TOOLS_DIR", str(DEFAULT_TOOLS_DIR)))
-    eh_cat_dir = tools_dir / "ExpansionHunter-v5.0.0-linux_x86_64" / "variant_catalog" / "grch38"
-    catalog = eh_cat_dir / ("variant_catalog.json" if has_chr else "variant_catalog.nochr.json")
+    catalog = expansion_hunter_catalog(has_chr)
     if not catalog.exists():
         return {"status": "MISSING_CATALOG", "error": f"Variant catalog not found: {catalog}"}
+    catalog_chr = catalog_has_chr(catalog)
+    if catalog_chr is not None and catalog_chr != has_chr:
+        return {"status": "MISSING_CATALOG", "error": (
+            f"Variant catalog {catalog.name} names contigs {'with' if catalog_chr else 'without'} 'chr' but the "
+            f"alignment names them {'with' if has_chr else 'without'} it")}
 
     eh_dir = out_dir / "expansion_hunter"
     eh_dir.mkdir(parents=True, exist_ok=True)
@@ -338,6 +351,32 @@ def run_expansion_hunter(
     else:
         print(f"[{sample_label}] Reusing existing ExpansionHunter output: {out_json}")
     return parse_expansion_hunter(raw, sex, out_json)
+
+
+def expansion_hunter_catalog(has_chr: bool) -> Path:
+    """The ExpansionHunter v5 GRCh38 catalog whose contig names match the alignment's.
+
+    The bundle's hg38/ catalog names contigs chr1..chrX; its grch38/ catalog names them 1..X, and
+    scripts/setup_bam_tools.sh writes the no-chr copy grch38/variant_catalog.nochr.json beside it."""
+    tools_dir = Path(os.environ.get("WGS_TOOLS_DIR", str(DEFAULT_TOOLS_DIR)))
+    cat_root = tools_dir / "ExpansionHunter-v5.0.0-linux_x86_64" / "variant_catalog"
+    return cat_root / "hg38" / "variant_catalog.json" if has_chr else cat_root / "grch38" / "variant_catalog.nochr.json"
+
+
+def catalog_has_chr(catalog: Path) -> bool | None:
+    """Whether an ExpansionHunter catalog names its contigs with 'chr' (from its first ReferenceRegion); None when
+    it holds no region or can't be read (ExpansionHunter then reports the problem itself)."""
+    try:
+        data = json.loads(catalog.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for entry in data if isinstance(data, list) else []:
+        region = entry.get("ReferenceRegion") if isinstance(entry, dict) else None
+        if isinstance(region, list):
+            region = region[0] if region else None
+        if isinstance(region, str) and ":" in region:
+            return region.startswith("chr")
+    return None
 
 
 def _eh_cache_problem(raw: dict[str, Any] | None, sex: str) -> str:
@@ -694,7 +733,7 @@ def run_t1k_hla(
             print(f"[{sample_label}] Extracting the T1K input reads from the CRAM into a temporary BAM...")
             try:
                 t1k_bam = t1k_input_bam(bam_path, coord_fa, t1k_dir, fasta_path, threads)
-            except RuntimeError as e:
+            except (RuntimeError, OSError) as e:
                 return {"status": "ERROR", "error": str(e)}
         try:
             cmd = [
@@ -842,6 +881,20 @@ def current_sv_verdict(verdict: Any) -> str:
     return "DEPTH_SUPPORTS_" + v.removeprefix("CONFIRMED_") if v.startswith("CONFIRMED_") else v
 
 
+def _sv_call_fields(rec: Any, raw_chrom: str, start: int, end: int) -> dict[str, Any]:
+    """The columns of an SV verification row that describe the call itself (from Step 7's table)."""
+    return {
+        "source": str(rec["source"]),
+        "chrom": raw_chrom,
+        "start": start,
+        "end": end,
+        "length_bp": int(rec["length_bp"]),
+        "svtype": str(rec["svtype"]),
+        "gt_or_cn": str(rec["gt_or_cn"]),
+        "cds_genes": str(rec.get("cds_genes") or ""),
+    }
+
+
 def verify_exonic_svs_in_bam(
     bam_path: Path, sv_tsv: Path, has_chr: bool, reference: Path | None = None
 ) -> list[dict[str, Any]]:
@@ -862,6 +915,10 @@ def verify_exonic_svs_in_bam(
             raw_chrom = str(rec["chrom"])
             chrom = alignment_contig(raw_chrom, has_chr, ref_lens)
             if chrom not in ref_lens:
+                # Kept as a row, so the call is not silently missing from the report and from Step 8
+                rows.append({**_sv_call_fields(rec, raw_chrom, int(rec["start"]), int(rec["end"])),
+                             "inside_dp": None, "flank_dp": None, "depth_ratio": None, "mapq_inside": None,
+                             "clipped_reads": None, "discordant_pairs": None, "bam_verdict": CONTIG_NOT_IN_ALIGNMENT})
                 continue
             clen = ref_lens[chrom]
             start = max(0, int(rec["start"]))
@@ -886,14 +943,7 @@ def verify_exonic_svs_in_bam(
 
             verdict = classify_sv_bam_support(svtype, ratio, in_mq, clipped_total, disc_total)
             rows.append({
-                "source": str(rec["source"]),
-                "chrom": raw_chrom,
-                "start": start,
-                "end": end,
-                "length_bp": int(rec["length_bp"]),
-                "svtype": svtype,
-                "gt_or_cn": str(rec["gt_or_cn"]),
-                "cds_genes": str(rec.get("cds_genes") or ""),
+                **_sv_call_fields(rec, raw_chrom, start, end),
                 "inside_dp": in_dp,
                 "flank_dp": flank_dp,
                 "depth_ratio": ratio,
@@ -1050,13 +1100,19 @@ def check_candidate_phasing(
         return results
 
     with open_alignment(bam_path, reference) as af:
+        refs = set(af.references)
         for pair in pairs_to_check:
-            chrom = alignment_contig(pair["chrom"], has_chr, af.references)
-            ph = check_pair_phasing_in_bam(
-                af, chrom,
-                pair["pos1"], pair["ref1"], pair["alt1"],
-                pair["pos2"], pair["ref2"], pair["alt2"],
-            )
+            chrom = alignment_contig(pair["chrom"], has_chr, refs)
+            if chrom not in refs:
+                # pysam would raise on fetch and stop Step 10: report the pair as unread instead
+                ph = {"distance_bp": abs(pair["pos2"] - pair["pos1"]), "shared_read_pairs": 0,
+                      "cis_supporting": 0, "trans_supporting": 0, "phase_verdict": CONTIG_NOT_IN_ALIGNMENT}
+            else:
+                ph = check_pair_phasing_in_bam(
+                    af, chrom,
+                    pair["pos1"], pair["ref1"], pair["alt1"],
+                    pair["pos2"], pair["ref2"], pair["alt2"],
+                )
             results.append({**pair, **ph})
     return results
 
@@ -1214,8 +1270,9 @@ def render_bam_report(
             ratio = "n/a" if s["depth_ratio"] is None else f"{s['depth_ratio']:.2f}"
             md.append(
                 f"| **{s['cds_genes']}** | {s['svtype']} `{s['chrom']}:{s['start']:,}-{s['end']:,}` ({s['gt_or_cn']}) | "
-                f"{s['length_bp']:,} bp | {s['inside_dp']}x | {s['flank_dp']}x | **{ratio}** | "
-                f"{s['mapq_inside']} | {s['clipped_reads']} / {s['discordant_pairs']} | **{current_sv_verdict(s['bam_verdict'])}** |"
+                f"{s['length_bp']:,} bp | {_na(s['inside_dp'], 'x')} | {_na(s['flank_dp'], 'x')} | **{ratio}** | "
+                f"{_na(s['mapq_inside'])} | {_na(s['clipped_reads'])} / {_na(s['discordant_pairs'])} | "
+                f"**{current_sv_verdict(s['bam_verdict'])}** |"
             )
     else:
         md.append("_No coding-exon CNV/SV calls to verify._")
@@ -1354,18 +1411,90 @@ def refresh_pgx_card_with_bam(
           f"T1K {hla_res.get('status')}, UGT1A1 TA repeat {(ugt_res or {}).get('status')}).")
 
 
-def reset_caller_cache_if_alignment_changed(work_dir: Path, bam_path: Path, sample_label: str) -> None:
-    """The callers reuse their outputs in work_dir; drop them when the alignment link now points at another file."""
+def _file_fingerprint(path: str | Path | None) -> str | None:
+    """'<resolved path>@<sha256 prefix>' of a file, or None when there is no such file."""
+    if path is None:
+        return None
+    real = Path(os.path.realpath(path))
+    if not real.is_file():
+        return None
+    h = hashlib.sha256()
+    with open(real, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return f"{real}@{h.hexdigest()[:16]}"
+
+
+def _script_fingerprint(tool: str | None) -> dict[str, str | None] | None:
+    """A Python caller (SMNCopyNumberCaller, Cyrius): its script and the depth_calling/utilities.py beside it, which
+    scripts/setup_bam_tools.sh patches. None when the tool is not installed."""
+    if tool is None:
+        return None
+    real = Path(os.path.realpath(tool))
+    return {"tool": _file_fingerprint(real), "utilities": _file_fingerprint(real.parent / "depth_calling" / "utilities.py")}
+
+
+# Caller key -> its output folder in work_dir (what is dropped when the caller's tool or data change)
+CALLER_DIRS: dict[str, str] = {"expansion_hunter": "expansion_hunter", "smn": "smn_caller", "cyrius": "cyrius",
+                               "t1k": "t1k"}
+
+
+def caller_fingerprints(has_chr: bool) -> dict[str, dict[str, str | None] | None]:
+    """What each caller's cached output depends on besides the alignment: the tool and the catalog or index it reads,
+    by content. A caller whose tool is not installed gets None (it can't re-run, so its cache is left alone)."""
+    eh = find_tool("ExpansionHunter")
+    t1k = find_tool("run-t1k")
+    tools_dir = Path(os.environ.get("WGS_TOOLS_DIR", str(DEFAULT_TOOLS_DIR)))
+    idx_dir = tools_dir / "t1k_hlaidx"
+    t1k_dir = Path(os.path.realpath(t1k)).parent if t1k else None
+    return {
+        "expansion_hunter": None if eh is None else {
+            "tool": _file_fingerprint(eh), "catalog": _file_fingerprint(expansion_hunter_catalog(has_chr))},
+        "smn": _script_fingerprint(find_tool("smn_caller.py")),
+        "cyrius": _script_fingerprint(find_tool("star_caller.py")),
+        "t1k": None if t1k is None or t1k_dir is None else {
+            "tool": _file_fingerprint(t1k),
+            "genotyper": _file_fingerprint(t1k_dir / "genotyper"),
+            "bam_extractor": _file_fingerprint(t1k_dir / "bam-extractor"),
+            "seq": _file_fingerprint(idx_dir / "hlaidx_dna_seq.fa"),
+            "coord": _file_fingerprint(idx_dir / ("hlaidx_dna_coord.fa" if has_chr else "hlaidx_dna_coord.nochr.fa")),
+        },
+    }
+
+
+def reset_caller_cache_if_alignment_changed(
+    work_dir: Path, bam_path: Path, sample_label: str,
+    callers: dict[str, dict[str, str | None] | None] | None = None,
+) -> None:
+    """The callers reuse their outputs in work_dir. Drop them all when the alignment link now points at another
+    file; drop one caller's outputs when its tool, catalog or index changed (callers: caller_fingerprints()).
+
+    A stamp from before the callers were recorded, or none at all, counts as a change for every installed caller, so
+    an old cache re-runs once. A caller that is not installed now keeps its outputs and its recorded fingerprint."""
     stamp = work_dir / "alignment.json"
-    current = {"alignment_target": os.path.realpath(bam_path), "size": bam_path.stat().st_size}
+    current: dict[str, Any] = {"alignment_target": os.path.realpath(bam_path), "size": bam_path.stat().st_size}
+    previous = (_load_json_dict(stamp) or {}) if stamp.exists() else {}
     if work_dir.exists() and stamp.exists():
-        try:
-            previous = json.loads(stamp.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            previous = {}
-        if previous != current:
+        if {k: previous.get(k) for k in current} != current:
             print(f"[{sample_label}] Alignment changed since the cached caller outputs were made; re-running all callers.")
             shutil.rmtree(work_dir)
+            previous = {}
+    recorded = previous.get("callers") if isinstance(previous.get("callers"), dict) else {}
+    stamped_callers: dict[str, Any] = {}
+    for key, fingerprint in (callers or {}).items():
+        if fingerprint is None:
+            if key in recorded:
+                stamped_callers[key] = recorded[key]
+            continue
+        if recorded.get(key) != fingerprint:
+            out = work_dir / CALLER_DIRS.get(key, key)
+            if out.exists():
+                print(f"[{sample_label}] The {key} tool, catalog or index changed since its cached output was made; "
+                      "re-running it.")
+                shutil.rmtree(out)
+        stamped_callers[key] = fingerprint
+    if callers is not None:
+        current["callers"] = stamped_callers
     work_dir.mkdir(parents=True, exist_ok=True)
     stamp.write_text(json.dumps(current) + "\n", encoding="utf-8")
 
@@ -1601,10 +1730,10 @@ def main() -> None:
         sys.exit(1)
     identity_qc = load_identity_qc(rep_dir)
     rep_dir.mkdir(parents=True, exist_ok=True)
-    reset_caller_cache_if_alignment_changed(work_dir, bam_path, sample_label)
+    has_chr = detect_bam_has_chr(bam_path)
+    reset_caller_cache_if_alignment_changed(work_dir, bam_path, sample_label, caller_fingerprints(has_chr))
 
     sex = get_sample_sex(sample_label)
-    has_chr = detect_bam_has_chr(bam_path)
     fasta_path = Path(args.reference)
 
     eh_res = run_expansion_hunter(bam_path, fasta_path, sex, work_dir, sample_label, args.threads, has_chr)
