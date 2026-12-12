@@ -88,4 +88,4 @@ jobs:
 
       - name: Run node tests
         if: steps.changes.outputs.run == 'true'
-        run: node --test tools/
+        run: node --test "tools/**/*.test.mjs"
