@@ -152,7 +152,7 @@ def test_any_finding_keeps_the_neutral_headline(override: dict[str, Any]) -> Non
 def test_low_coverage_partner_gene_is_not_assessed_and_listed() -> None:
     md = _summary(partner_rescue_rows=[_rescue_row(), _rescue_row(gene="GENELOW", partner_pct_ge_10x=80.0)])
     assert ALL_CLEAR not in md
-    assert _headline_block(md) == [NOT_ASSESSED, "- Partner check: GENELOW in Sampleb (not cleared: low coverage)"]
+    assert _headline_block(md) == [NOT_ASSESSED, "- Partner check: GENELOW in sampleB (not cleared: low coverage)"]
 
 
 @pytest.mark.parametrize(("male_bam", "fem_bam"), [(_bam(), None), (None, _bam()), (None, None)])
@@ -179,7 +179,7 @@ def test_shared_gene_count_line_names_gene_partners_and_condition() -> None:
          "sampleB_snv": [_hit("GENEAR", "Disorder_one|Disorder_two")], "sampleA_sv": [], "sampleB_sv": []}
     line = _line(_summary(shared_snv_matches=[m]), "1. ")
     assert ("**1** shared SNV/indel or SNV+SV carrier gene(s) found "
-            "(*GENEAR*, Samplea and Sampleb: Disorder one / Disorder two).") in line
+            "(*GENEAR*, sampleA and sampleB: Disorder one / Disorder two).") in line
 
 
 def test_maternal_and_acmg_count_lines_name_gene_partner_and_condition() -> None:
@@ -191,13 +191,13 @@ def test_maternal_and_acmg_count_lines_name_gene_partner_and_condition() -> None
         novel_acmg_lofs=[{"partner": "sampleB", "gene": "GENELOF"}],
     )
     assert _line(md, "2. ").endswith(
-        "**1** X-linked SNV/indel(s) (*GENEX*, Sampleb: X disorder), "
-        "**1** X-linked exonic SV(s) (*GENEXA, GENEXB*, Sampleb: condition not listed), and "
-        "**1** mitochondrial disease variant(s) (*MT-GENE*, Sampleb: Mito disorder) found."
+        "**1** X-linked SNV/indel(s) (*GENEX*, sampleB: X disorder), "
+        "**1** X-linked exonic SV(s) (*GENEXA, GENEXB*, sampleB: condition not listed), and "
+        "**1** mitochondrial disease variant(s) (*MT-GENE*, sampleB: Mito disorder) found."
     )
     assert _line(md, "3. ").endswith(
-        "**1** ClinVar/conflicting hit(s) (*GENEAD*, Samplea: Dominant disorder) and "
-        "**1** unreported rare loss-of-function candidate(s) (*GENELOF*, Sampleb: condition not listed) "
+        "**1** ClinVar/conflicting hit(s) (*GENEAD*, sampleA: Dominant disorder) and "
+        "**1** unreported rare loss-of-function candidate(s) (*GENELOF*, sampleB: condition not listed) "
         "found across both partners."
     )
 
@@ -216,15 +216,15 @@ def test_shared_repeat_locus_and_male_x_name_partner_and_condition() -> None:
         return {**_bam()["expansion_hunter"], "loci": loci}
     md = _summary(male_bam=_bam(expansion_hunter=_eh("9/700")), fem_bam=_bam(expansion_hunter=_eh("700/9")),
                   male_x_snv=[_hit("GENEX", "X_disorder", chrom="X", moi="XL")])
-    assert ("**1** shared recessive repeat-expansion locus/loci found (*LOCUSAR*, Samplea and Sampleb: "
+    assert ("**1** shared recessive repeat-expansion locus/loci found (*LOCUSAR*, sampleA and sampleB: "
             "Repeat disorder): both partners") in _line(md, "1. ")
-    assert "| **1 SNV** (*GENEX*, Samplea: X disorder) |" in md
+    assert "| **1 SNV** (*GENEX*, sampleA: X disorder) |" in md
 
 
 def test_long_condition_text_is_cut() -> None:
     long = "Disorder_" + "x" * 120
     line = _line(_summary(ad_acmg_hits=[{"partner": "sampleA", **_hit("GENEAD", long, moi="AD")}]), "3. ")
-    assert "(*GENEAD*, Samplea: Disorder xxx" in line and "...)" in line
+    assert "(*GENEAD*, sampleA: Disorder xxx" in line and "...)" in line
 
 
 # ---------------------------------------------------------------------------
@@ -271,7 +271,7 @@ def _section_3b(md: str) -> list[str]:
 def test_section_3b_shows_card_phenotypes_not_genotypes() -> None:
     assert _section_3b(_summary(pgx_cards=_CARDS)) == [
         "_Phenotypes as each partner's medication card (`pgx_medication_card.md`) gives them._",
-        "| Gene | Samplea | Sampleb | Medicines |",
+        "| Gene | sampleA | sampleB | Medicines |",
         "|---|---|---|---|",
         "| **GENEPGX** | Intermediate Metabolizer | Poor Metabolizer | drug-one |",
         "| **GENEHLA** | Negative for allele-one / Negative for allele-two | Not on card | drug-two |",

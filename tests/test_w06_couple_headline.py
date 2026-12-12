@@ -117,18 +117,18 @@ def test_not_checked_partner_gene_withholds_the_headline_and_is_listed() -> None
     md = _summary(partner_rescue_rows=[_rescue_row(), _not_checked_row()])
     assert POSITIVE not in md
     assert _block_after_headline(md) == [
-        NEW_LINE, "- Partner check: GENENOCDS in Sampleb (no GENCODE CDS entry)",
+        NEW_LINE, "- Partner check: GENENOCDS in sampleB (no GENCODE CDS entry)",
     ]
 
 
 @pytest.mark.parametrize(("male_bam", "fem_bam", "item"), [
-    (_bam(), None, "- Fragile X, SMA and repeat expansions: Sampleb (no BAM results)"),
-    (_bam(smn={"status": "FAILED"}), _bam(), "- SMA (SMN1/SMN2): Samplea (not run)"),
-    (_bam(), _bam(expansion_hunter={"status": "SKIPPED"}), "- Fragile X and repeat expansions: Sampleb (not run)"),
+    (_bam(), None, "- Fragile X, SMA and repeat expansions: sampleB (no BAM results)"),
+    (_bam(smn={"status": "FAILED"}), _bam(), "- SMA (SMN1/SMN2): sampleA (not run)"),
+    (_bam(), _bam(expansion_hunter={"status": "SKIPPED"}), "- Fragile X and repeat expansions: sampleB (not run)"),
     (_bam(), _bam(expansion_hunter={**_bam()["expansion_hunter"], "fmr1": None}),
-     "- Fragile X (FMR1): Sampleb (not called)"),
+     "- Fragile X (FMR1): sampleB (not called)"),
     (_bam(expansion_hunter={**_bam()["expansion_hunter"], "n_no_call": 1, "no_call": [{"locus": "LOCUSN"}]}),
-     _bam(), "- Repeat expansions: Samplea (no call at LOCUSN)"),
+     _bam(), "- Repeat expansions: sampleA (no call at LOCUSN)"),
 ])
 def test_unassessed_bam_screen_withholds_the_headline(
     male_bam: dict[str, Any] | None, fem_bam: dict[str, Any] | None, item: str
@@ -155,7 +155,7 @@ def test_later_checks_append_through_the_extra_hook() -> None:
     assert POSITIVE not in md
     assert _block_after_headline(md) == [NEW_LINE, "- Partner coding scan: Sampleb (2 variants not annotated)"]
     both = step8.unassessed_sections("sampleA", "sampleB", [_not_checked_row()], _bam(), _bam(), ["X"])
-    assert both == ["Partner check: GENENOCDS in Sampleb (no GENCODE CDS entry)", "X"]
+    assert both == ["Partner check: GENENOCDS in sampleB (no GENCODE CDS entry)", "X"]
 
 
 # ---------------------------------------------------------------------------
@@ -193,7 +193,7 @@ def test_main_couple_json_with_an_unassessed_section_gives_no_headline(
     _rerender(tmp_path, monkeypatch)
     md = plain.read_text(encoding="utf-8")
     assert POSITIVE not in md
-    assert _block_after_headline(md) == [NEW_LINE, "- Partner check: GENENOCDS in Sampleb (no GENCODE CDS entry)"]
+    assert _block_after_headline(md) == [NEW_LINE, "- Partner check: GENENOCDS in sampleB (no GENCODE CDS entry)"]
 
 
 def test_main_fully_assessed_couple_json_keeps_the_headline(
