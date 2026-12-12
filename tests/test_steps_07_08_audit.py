@@ -394,7 +394,7 @@ def test_step8_low_depth_apoe_reference_is_no_call() -> None:
 
 def test_step8_partner_without_bam_still_needs_fmr1_and_smn1_tests() -> None:
     bam = {"smn": {"status": "OK", "smn1_cn": 2, "smn2_cn": 2, "is_carrier": False, "interpretation": "typical"}}
-    note = "has no BAM results, so still needs the *FMR1* and *SMN1* tests."
+    note = "has no BAM results, so still needs the *SMN1* test and, as the female partner, the *FMR1* test."
     assert _summary(male_bam=bam).count(f"**Sampleb** {note}") == 2
     assert note not in _summary(male_bam=bam, fem_bam=bam)
 
