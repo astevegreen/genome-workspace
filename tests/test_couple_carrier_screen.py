@@ -302,15 +302,15 @@ def test_plain_summary_reassuring_path_without_bam() -> None:
     assert "### Samplea's Carrier / Strong Conflicting Variants (Checked in Sampleb)\n_None identified._" in md
     assert "- **Samplea:** `ε3/ε4`" in md
     assert "- **Sampleb:** `ε3/ε3 (most common / neutral reference)`" in md
-    assert "pgx-variant-row" in md
-    assert "always-shown-toxicity-gene" in md
-    assert "pgx-ref-row" not in md
+    # 3B comes from the medication cards (F-04), never from the raw marker genotypes
+    assert "pgx-variant-row" not in md and "pgx-ref-row" not in md and "always-shown-toxicity-gene" not in md
+    assert "_No medication card was found for either partner" in md
     assert "| Common Trait | **GENETRAIT** |" in md
     assert "apoe4" not in md  # APOE is summarised separately, not in the trait table
-    assert "## 4. Technical False Alarms Automatically Ruled Out\n\n_None._" in md
+    assert "## 4. Technical false alarms filtered out automatically\n\n_None._" in md
     assert "Short-read 30x WGS cannot reliably clear these five" in md
     assert "documented transparently in the technical couple report for future BAM/IGV verification" in md
-    assert md.endswith("```\n")
+    assert "```" not in md  # the bash workflow block is gone (F-04)
 
 
 def test_plain_summary_with_findings_and_bam() -> None:

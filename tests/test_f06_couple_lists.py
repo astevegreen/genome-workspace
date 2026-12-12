@@ -157,7 +157,8 @@ def test_male_x_linked_hit_is_listed_with_the_note(tmp_path: Path, monkeypatch: 
                                                                     "(Non-Artifact ClinVar P/LP or Strong Conflicting)"))
         assert not any("GENEXL" in ln for ln in _section(report, HEADING_2A))
         (row,) = [ln for ln in summary.splitlines() if "Male Partner X-Linked Variants (Sample_A)" in ln]
-        assert "**1 SNV** (*GENEXL*)" in row and MALE_NOTE in row
+        # F-04: the count names gene, partner and condition
+        assert "**1 SNV** (*GENEXL*, Sample_A: synthetic condition)" in row and MALE_NOTE in row
         assert "very reassuring" not in summary
 
 
@@ -196,8 +197,9 @@ def test_shared_genes_split_by_inheritance(tmp_path: Path, monkeypatch: pytest.M
         assert any(ln.startswith("- **`GENEXL`** (XL):") for ln in other)
 
         assert "1. **Shared Recessive Disease Genes (25% Offspring Risk):** **3** shared" in summary
+        both = "Sample_A and Partner_B: synthetic condition"
         assert ("Both partners carry a variant in this gene (dominant, X-linked or mitochondrial: not a 25% "
-                "recessive risk): *GENEAD*, *GENEMT*, *GENEXL*.") in summary
+                f"recessive risk): *GENEAD*, {both}; *GENEMT*, {both}; *GENEXL*, {both}.") in summary
         assert "| **Shared Autosomal Recessive Genes (SNV/Indel)** | **3 shared gene(s)** |" in summary
 
     # The JSON keeps every shared gene, as before
