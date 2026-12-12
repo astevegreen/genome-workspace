@@ -131,6 +131,22 @@ def classify_repeat_size(locus: str, genotype: str) -> tuple[str, int | None]:
     return "EXPANDED_PATHOGENIC_RANGE", max_rep
 
 
+def _is_male(sex: Any) -> bool:
+    """ExpansionHunter writes 'Male'/'Female'; the samples sheet gives 'M'/'F'."""
+    return str(sex or "").strip().lower() in ("m", "male")
+
+
+def count_expanded_alleles(locus: str, genotype: str, male: bool = False) -> int | None:
+    """How many of the genotype's alleles reach the locus's expanded/pathogenic range (pathogenic_min), or None
+    when there is no call or the locus has no thresholds. A male has one X, so an X-linked locus counts 0 or 1."""
+    thresh = REPEAT_THRESHOLDS.get(locus)
+    alleles = [int(p) for p in str(genotype or "").split("/") if p.strip().isdigit()]
+    if not thresh or not alleles:
+        return None
+    n = sum(1 for a in alleles if a >= thresh["pathogenic_min"])
+    return min(n, 1) if male and thresh.get("moi") == "XL" else n
+
+
 def find_alignment_file(sample_label: str) -> Path | None:
     """Locate the first BAM/CRAM file (regular file or symlink) in data/alignments/<label>/."""
     align_dir = REPO_ROOT / "data" / "alignments" / sample_label
@@ -291,6 +307,8 @@ def parse_expansion_hunter(raw: dict[str, Any], sex: str, out_json: Path) -> dic
     loci_rows: list[dict[str, Any]] = []
     flagged: list[dict[str, Any]] = []
     no_call: list[dict[str, Any]] = []
+    sex_used = raw.get("SampleParameters", {}).get("Sex", sex)
+    male = _is_male(sex_used)
     for locus_id, ldata in sorted(raw.get("LocusResults", {}).items()):
         variants = ldata.get("Variants", {})
         # Primary repeat variant (usually key == locus_id)
@@ -314,6 +332,9 @@ def parse_expansion_hunter(raw: dict[str, Any], sex: str, out_json: Path) -> dic
             "pathogenic_min": thresh.get("pathogenic_min"),
             "classification": cls,
             "coverage": round(float(ldata.get("Coverage") or 0.0), 1),
+            # Alleles in the expanded/pathogenic range: with "moi", tells one expanded allele at a recessive
+            # locus (carrier) from an affected-range result
+            "alleles_expanded": count_expanded_alleles(locus_id, gt, male),
         }
         loci_rows.append(row)
         if cls == "NO_CALL":
@@ -324,7 +345,7 @@ def parse_expansion_hunter(raw: dict[str, Any], sex: str, out_json: Path) -> dic
     return {
         "status": "OK",
         "tool": "ExpansionHunter v5.0.0",
-        "sex_used": raw.get("SampleParameters", {}).get("Sex", sex),
+        "sex_used": sex_used,
         "n_loci": len(loci_rows),
         "n_flagged": len(flagged),
         "loci": loci_rows,
@@ -1081,8 +1102,9 @@ def render_bam_report(
         md.extend([
             "",
             "### Key Clinical Repeat Loci",
-            "| Locus | Condition | Repeat Unit | Genotype (Units) | 95% CI | Normal Max | Classification | Depth |",
-            "|---|---|---|---|---|---:|---|---:|",
+            "| Locus | Condition | Repeat Unit | Genotype (Units) | 95% CI | Normal Max | Classification | MOI | "
+            "Alleles expanded | Depth |",
+            "|---|---|---|---|---|---:|---|---|---:|---:|",
         ])
         by_locus = {r["locus"]: r for r in eh_res["loci"]}
         shown: set[str] = set()
@@ -1091,10 +1113,14 @@ def render_bam_report(
                 continue
             shown.add(loc)
             r = by_locus[loc]
+            # A payload stored before these keys existed: the MOI from the thresholds, the count from the genotype
+            moi = r.get("moi") or REPEAT_THRESHOLDS.get(r["locus"], {}).get("moi") or "unknown"
+            n_exp = r["alleles_expanded"] if "alleles_expanded" in r else count_expanded_alleles(
+                r["locus"], r["genotype"], _is_male(eh_res.get("sex_used")))
             md.append(
                 f"| **{r['locus']}** | {r['condition']} | `{r['repeat_unit']}` | `{r['genotype']}` | "
                 f"`{r['ci']}` | {r['normal_max'] if r['normal_max'] is not None else '-'} | "
-                f"**{r['classification']}** | {r['coverage']}x |"
+                f"**{r['classification']}** | {moi} | {'-' if n_exp is None else n_exp} | {r['coverage']}x |"
             )
     else:
         md.append(f"_Unavailable: {eh_res.get('status')} ({_one_line(eh_res.get('error', ''))})_")

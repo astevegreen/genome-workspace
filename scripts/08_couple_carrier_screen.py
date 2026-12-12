@@ -295,6 +295,49 @@ def _repeat_no_calls(eh: dict[str, Any]) -> str:
     return f"; no call (not assessed): {', '.join(loci)}" if loci else ""
 
 
+def _alleles_expanded(row: dict[str, Any]) -> int | None:
+    """Step 10's count of alleles in the expanded/pathogenic range; for a payload written before Step 10 stored
+    it, counted from the genotype and the stored pathogenic_min (None when neither gives a number)."""
+    if row.get("alleles_expanded") is not None:
+        return int(row["alleles_expanded"])
+    pmin = row.get("pathogenic_min")
+    alleles = [int(p) for p in str(row.get("genotype") or "").split("/") if p.strip().isdigit()]
+    if pmin is None or not alleles:
+        return None
+    return sum(1 for a in alleles if a >= int(pmin))
+
+
+def shared_recessive_repeat_loci(
+    male_lbl: str, fem_lbl: str, male_bam: dict[str, Any] | None, fem_bam: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """Autosomal recessive (MOI "AR") repeat loci where both partners have at least one expanded allele: the
+    same both-carriers rule as a shared SNV gene. Empty unless both partners have ExpansionHunter results."""
+    def _expanded_ar(bam: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+        eh = (bam or {}).get("expansion_hunter") or {}
+        if eh.get("status") != "OK":
+            return {}
+        return {
+            r["locus"]: r for r in eh.get("loci") or []
+            if r.get("moi") == "AR" and (_alleles_expanded(r) or 0) >= 1
+        }
+
+    male_exp, fem_exp = _expanded_ar(male_bam), _expanded_ar(fem_bam)
+    return [
+        {
+            "gene": locus,
+            "variant_type": "repeat_expansion",
+            "moi": "AR",
+            f"{male_lbl}_alleles_expanded": _alleles_expanded(male_exp[locus]),
+            f"{fem_lbl}_alleles_expanded": _alleles_expanded(fem_exp[locus]),
+        }
+        for locus in sorted(set(male_exp) & set(fem_exp))
+    ]
+
+
+def _n_alleles(n: int | None) -> str:
+    return f"{n} expanded allele{'' if n == 1 else 's'}"
+
+
 def _not_checked_rescue_row(
     carrier_lbl: str, partner_lbl: str, hit: dict[str, Any], reason: str
 ) -> dict[str, Any]:
@@ -426,6 +469,9 @@ def render_plain_language_summary(
     # Count non-polymorphic shared SV-only overlaps
     non_poly_shared_svs = [s for s in shared_sv_only if not s["is_known_polymorphic"]]
     n_actionable_ad = len(ad_acmg_hits) + len(novel_acmg_lofs)
+    # Recessive repeat loci where both partners have an expanded allele (Step 10); empty without both BAM results
+    shared_repeats = shared_recessive_repeat_loci(male_lbl, fem_lbl, male_bam, fem_bam)
+    repeat_names = ", ".join(f"*{m['gene']}*" for m in shared_repeats)
 
     md = [
         f"# Genetic Carrier Screening & Genome Comparison Summary ({m_name} & {f_name})",
@@ -451,7 +497,8 @@ def render_plain_language_summary(
         md.append(NOT_ASSESSED_HEADLINE)
         md.append("")
         md.extend(f"- {s}" for s in not_assessed)
-    elif not shared_snv_matches and not maternal_x_snv and not maternal_mt_snv and not novel_acmg_lofs:
+    elif (not shared_snv_matches and not shared_repeats and not maternal_x_snv and not maternal_mt_snv
+          and not novel_acmg_lofs):
         md.append(f"Overall, the comparison between {m_name}'s and {f_name}'s whole-genome sequences is **very reassuring for potential offspring**:")
     else:
         md.append(f"Summary of the joint comparison between {m_name}'s and {f_name}'s whole-genome sequences:")
@@ -478,9 +525,20 @@ def render_plain_language_summary(
         if n_vep_na
         else "AND scanned every coding exon and splice junction for any rare unreported mutation."
     )
+    repeat_exec_note = (
+        f" **{len(shared_repeats)}** shared recessive repeat-expansion locus/loci found ({repeat_names}): "
+        "both partners have at least one expanded allele."
+        if shared_repeats else ""
+    )
+    repeat_snapshot_row = (
+        [f"| **Shared Autosomal Recessive Repeat Expansions** | **{len(shared_repeats)} shared locus/loci** "
+         f"({repeat_names}) | A child has a 25% risk only if *both* parents carry an expanded allele at the same "
+         "recessive repeat locus. |"]
+        if shared_repeats else []
+    )
     md.extend([
         "",
-        f"1. **Shared Recessive Disease Genes (25% Offspring Risk):** **{len(shared_snv_matches)}** shared SNV/indel or SNV+SV carrier gene(s) found. {sv_exec_note}",
+        f"1. **Shared Recessive Disease Genes (25% Offspring Risk):** **{len(shared_snv_matches)}** shared SNV/indel or SNV+SV carrier gene(s) found.{repeat_exec_note} {sv_exec_note}",
         f"2. **Maternal X-Linked & Mitochondrial Screening ({f_name}):** **{len(maternal_x_snv)}** X-linked SNV/indel(s), **{len(maternal_x_sv)}** X-linked exonic SV(s), and **{len(maternal_mt_snv)}** mitochondrial disease variant(s) found.",
         f"3. **Medically Actionable ACMG SF {ACMG_SF_VERSION} ({len(ACMG_SF_GENES)} Genes) & Dominant Conditions:** **{len(ad_acmg_hits)}** ClinVar/conflicting hit(s) and **{len(novel_acmg_lofs)}** unreported rare loss-of-function candidate(s) found across both partners.",
         f"4. **Automatic False-Alarm Filtering:** **{len(filtered_artifacts)}** common sequencing artifact(s) / benign blood-group / legacy 0-star entries were automatically flagged and moved to Section 4 so they don't cause false alarm.",
@@ -493,6 +551,7 @@ def render_plain_language_summary(
         "| Risk Category | Result | Plain-Language Meaning |",
         "|---|---|---|",
         f"| **Shared Autosomal Recessive Genes (SNV/Indel)** | **{len(shared_snv_matches)} shared gene(s)** | A child has a 25% risk only if *both* parents carry a disease-causing variant in the same recessive gene. |",
+        *repeat_snapshot_row,
         f"| **Maternal X-Linked Conditions ({f_name})** | **{len(maternal_x_snv)} SNV / {len(maternal_x_sv)} exonic SV** | Conditions passed from mother to son (50% risk to boys). |",
         f"| **Maternal Mitochondrial (`MT`) Conditions ({f_name})** | **{len(maternal_mt_snv)} variant(s)** | Mitochondrial DNA is inherited exclusively from the mother. |",
         f"| **ACMG SF {ACMG_SF_VERSION} ({len(ACMG_SF_GENES)} Actionable Genes) & AD** | **{n_actionable_ad} flagged item(s)** | Includes both ClinVar P/LP and unreported rare gene-breaking (LoF) variants. |",
@@ -915,6 +974,8 @@ def main() -> None:
 
     not_assessed_extra += vep_unavailable_sections(male_lbl, fem_lbl, partner_rescue_rows, lof_vep_unavailable)
     n_partner_vep_na = sum(r.get("partner_vep_not_assessed") or 0 for r in partner_rescue_rows)
+    # Read from this run's Step 10 results, so a --from-existing-json re-render picks up a newer BAM run too
+    shared_repeat_matches = shared_recessive_repeat_loci(male_lbl, fem_lbl, male_bam, fem_bam)
 
     payload = {
         "reference_metadata": ref_meta,
@@ -922,6 +983,7 @@ def main() -> None:
         "sex_qc": sex_qc,
         "shared_clinical_matches": shared_clinical_matches,
         "shared_sv_only_matches": shared_sv_only_matches,
+        "shared_repeat_matches": shared_repeat_matches,
         "partner_rescue": partner_rescue_rows,
         "maternal_x_snv": maternal_x_snv,
         "maternal_x_sv": maternal_x_sv,
@@ -965,11 +1027,18 @@ def main() -> None:
         "## 2. Shared Gene-Level Autosomal Recessive Matches (Potential 25% Offspring Risk)",
         "### 2a. Shared SNV/Indel or SNV/Indel + Exonic SV Matches",
         "_Genes where both partners carry a non-artifact ClinVar P/LP, strong Conflicting P/LP, or SNV + exonic SV call._",
+        *(["_Also autosomal recessive repeat loci where both partners have at least one expanded allele "
+           "(ExpansionHunter, Step 10)._"] if shared_repeat_matches else []),
         "",
     ])
-    if shared_clinical_matches:
+    if shared_clinical_matches or shared_repeat_matches:
         for m in shared_clinical_matches:
             md.append(f"- **`{m['gene']}`**: {male_lbl}={len(m[f'{male_lbl}_snv'])} SNV / {len(m[f'{male_lbl}_sv'])} SV; {fem_lbl}={len(m[f'{fem_lbl}_snv'])} SNV / {len(m[f'{fem_lbl}_sv'])} SV")
+        for m in shared_repeat_matches:
+            md.append(
+                f"- **`{m['gene']}`** (repeat expansion): {male_lbl}={_n_alleles(m[f'{male_lbl}_alleles_expanded'])}; "
+                f"{fem_lbl}={_n_alleles(m[f'{fem_lbl}_alleles_expanded'])}"
+            )
     else:
         md.append("**None identified (0 shared AR carrier genes across non-artifact ClinVar P/LP, strong Conflicting P/LP, and SNV+SV pairs).**")
 
