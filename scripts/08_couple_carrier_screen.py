@@ -63,6 +63,24 @@ def _load_step7():
 _step7 = _load_step7()
 
 
+def _load_step10():
+    # Step 8 shows Step 10's stored SV verdicts in Step 10's current wording (current_sv_verdict)
+    spec = importlib.util.spec_from_file_location("bam_blind_spots_step10", SCRIPT_DIR / "10_bam_blind_spots.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_step10 = _load_step10()
+
+
+def title_label(lbl: str) -> str:
+    """A partner label for a report title: a label with capitals keeps its own case (``sampleA`` stays
+    ``sampleA``, where str.title() gave ``Samplea``); an all-lowercase label is title-cased as in the body."""
+    return lbl if any(c.isupper() for c in lbl) else lbl.title()
+
+
 def couple_heading(
     title: str, partners: list[tuple[str, Path]], run_date: str | None, versions: dict[str, Any] | None = None
 ) -> list[str]:
@@ -279,13 +297,16 @@ def _load_bam_summary(rep_dir: Path) -> dict[str, Any] | None:
 
 
 def _sv_bam_verdict_by_gene(bam_data: dict[str, Any] | None) -> dict[str, list[str]]:
-    """Map gene -> list of concise BAM SV verification strings (e.g. 'DEL ratio=0.01 CONFIRMED_HOM_DEL')."""
+    """Map gene -> list of concise BAM SV verification strings (e.g. 'DEL ratio=0.01 (DEPTH_SUPPORTS_HOM_DEL)').
+
+    The verdict is Step 10's current wording (current_sv_verdict): a CONFIRMED_* verdict stored by a Step 10 run
+    before D-8d shows as DEPTH_SUPPORTS_*, since the depth comes from the same BAM."""
     out: dict[str, list[str]] = defaultdict(list)
     if not bam_data:
         return out
     for s in bam_data.get("sv_verification") or []:
         ratio = "n/a" if s["depth_ratio"] is None else f"{s['depth_ratio']:.2f}"
-        desc = f"{s['svtype']} ratio={ratio} ({s['bam_verdict']})"
+        desc = f"{s['svtype']} ratio={ratio} ({_step10.current_sv_verdict(s['bam_verdict'])})"
         for g in str(s.get("cds_genes") or "").split(","):
             g = g.strip()
             if g:
@@ -404,6 +425,32 @@ def shared_recessive_repeat_loci(
 
 def _n_alleles(n: int | None) -> str:
     return f"{n} expanded allele{'' if n == 1 else 's'}"
+
+
+def _repeat_class(r: dict[str, Any]) -> str:
+    """A Step 10 repeat row's classification, with " (borderline)" when its confidence interval crosses a class
+    cutoff (D-8c). A payload stored before Step 10 wrote "borderline" has no key: read as not borderline."""
+    return f"{r['classification']}{' (borderline)' if r.get('borderline') else ''}"
+
+
+def _eh_loci_title(title: str, male_bam: dict[str, Any] | None, fem_bam: dict[str, Any] | None,
+                   unit: str = "Loci") -> str:
+    """A repeat-expansion row title with the locus count from the partners' ExpansionHunter results: "{title}
+    (N {unit})" when every partner with results has the same count, the bare title otherwise (each cell gives
+    its own count)."""
+    counts = {
+        int(eh["n_loci"]) for b in (male_bam, fem_bam)
+        for eh in [(b or {}).get("expansion_hunter") or {}]
+        if eh.get("status") == "OK" and eh.get("n_loci") is not None
+    }
+    return f"{title} ({counts.pop()} {unit})" if len(counts) == 1 else title
+
+
+def _snv_count(m: dict[str, Any], lbl: str) -> str:
+    """One partner's SNV count in a shared-gene line; LOW_CONFIDENCE calls are counted apart (S0308-6)."""
+    snvs = m.get(f"{lbl}_snv") or []
+    n_low = sum(1 for h in snvs if h.get("qc_tier") == "LOW_CONFIDENCE")
+    return f"{len(snvs)} SNV" + (f" ({n_low} LOW_CONFIDENCE)" if n_low else "")
 
 
 def _not_checked_rescue_row(
@@ -705,7 +752,7 @@ def render_plain_language_summary(
     repeat_names = ", ".join(f"*{m['gene']}*" for m in shared_repeats)
 
     md = [
-        *(heading or [f"# Genetic Carrier Screening & Genome Comparison Summary ({m_name} & {f_name})"]),
+        *(heading or [f"# Genetic Carrier Screening & Genome Comparison Summary ({title_label(male_lbl)} & {title_label(fem_lbl)})"]),
         "",
         f"**Analysis Date:** {ref_meta['run_date']}  ",
         f"**Reference Databases:** NCBI ClinVar GRCh38 (`{ref_meta['clinvar_date']}`), GenCC (`{ref_meta['gencc_date']}`), "
@@ -931,7 +978,7 @@ def render_plain_language_summary(
             fmr1 = b["expansion_hunter"].get("fmr1")
             if not fmr1:
                 return "Not called"
-            return f"`{fmr1['genotype']}` CGG repeats (CI `{fmr1['ci']}` — **{fmr1['classification']}**)"
+            return f"`{fmr1['genotype']}` CGG repeats (CI `{fmr1['ci']}` — **{_repeat_class(fmr1)}**)"
 
         def _fmt_repeats(b: dict[str, Any] | None) -> str:
             if not b or b.get("expansion_hunter", {}).get("status") != "OK":
@@ -942,7 +989,7 @@ def render_plain_language_summary(
                 return f"{eh['n_loci'] - eh['n_no_call']}/{eh['n_loci']} loci normal{nc}"
             if eh["n_flagged"] == 0:
                 return f"All {eh['n_loci']} loci normal (*HTT*, *C9ORF72*, *DMPK*, *FXN*, *ATXN*)"
-            fl = ", ".join(f"{r['locus']} `{r['genotype']}` ({r['classification']})" for r in eh["flagged"])
+            fl = ", ".join(f"{r['locus']} `{r['genotype']}` ({_repeat_class(r)})" for r in eh["flagged"])
             return f"{eh['n_flagged']}/{eh['n_loci']} flagged: {fl}{nc}"
 
         def _fmt_cyp2d6(b: dict[str, Any] | None) -> str:
@@ -970,7 +1017,7 @@ def render_plain_language_summary(
             f"| Blind-Spot Assay | {m_name} | {f_name} |",
             "|---|---|---|",
             f"| **Fragile X (*FMR1* CGG Repeats)** | {_fmt_fmr1(male_bam)} | {_fmt_fmr1(fem_bam)} |",
-            f"| **Other Repeat Expansions (31 Loci)** | {_fmt_repeats(male_bam)} | {_fmt_repeats(fem_bam)} |",
+            f"| **{_eh_loci_title('Other Repeat Expansions', male_bam, fem_bam)}** | {_fmt_repeats(male_bam)} | {_fmt_repeats(fem_bam)} |",
             f"| **SMA (*SMN1*/*SMN2* Exon 7 & 2+0)** | {_fmt_smn(male_bam)} | {_fmt_smn(fem_bam)} |",
             f"| ***CYP2D6* Full Star Alleles / CNVs** | {_fmt_cyp2d6(male_bam)} | {_fmt_cyp2d6(fem_bam)} |",
             f"| **Celiac HLA (*HLA-DQ2/DQ8*)** | {_fmt_hla_trait(male_bam, 'Celiac')} | {_fmt_hla_trait(fem_bam, 'Celiac')} |",
@@ -1036,9 +1083,8 @@ def main() -> None:
         print(f"[Couple] Loading existing couple JSON ({existing_json}) and merging BAM blind-spot findings...")
         prev = json.loads(existing_json.read_text(encoding="utf-8"))
         ref_meta = prev["reference_metadata"]
-        import datetime as _dt
         failed_runs = failed_runs or prev.get("failed_runs", [])  # a re-render keeps the note: the data is the same
-        ref_meta["run_date"] = _dt.date.today().isoformat()
+        # The analysis date stays the original run's: a re-render does not re-run the analysis (REP-25)
         sex_qc = prev["sex_qc"]
         shared_clinical_matches = prev["shared_clinical_matches"]
         shared_sv_only_matches = prev["shared_sv_only_matches"]
@@ -1260,7 +1306,7 @@ def main() -> None:
     partners = [(male_lbl, male_rep), (fem_lbl, fem_rep)]
     md = [
         *couple_heading(
-            f"Couple Reproductive Carrier Screening Report ({male_lbl.title()} + {fem_lbl.title()})",
+            f"Couple Reproductive Carrier Screening Report ({title_label(male_lbl)} + {title_label(fem_lbl)})",
             partners, ref_meta["run_date"],
         ),
         "",
@@ -1297,8 +1343,8 @@ def main() -> None:
     recessive_matches, other_shared = split_shared_by_moi(shared_clinical_matches, male_lbl, fem_lbl)
 
     def _shared_counts(m: dict[str, Any]) -> str:
-        return (f"{male_lbl}={len(m[f'{male_lbl}_snv'])} SNV / {len(m[f'{male_lbl}_sv'])} SV; "
-                f"{fem_lbl}={len(m[f'{fem_lbl}_snv'])} SNV / {len(m[f'{fem_lbl}_sv'])} SV")
+        return (f"{male_lbl}={_snv_count(m, male_lbl)} / {len(m[f'{male_lbl}_sv'])} SV; "
+                f"{fem_lbl}={_snv_count(m, fem_lbl)} / {len(m[f'{fem_lbl}_sv'])} SV")
 
     if recessive_matches or shared_repeat_matches:
         for m in recessive_matches:
@@ -1508,7 +1554,7 @@ def main() -> None:
             if not b or b.get("expansion_hunter", {}).get("status") != "OK":
                 return "Not run"
             fmr1 = b["expansion_hunter"].get("fmr1")
-            return f"`{fmr1['genotype']}` (CI `{fmr1['ci']}`, {fmr1['classification']})" if fmr1 else "Not called"
+            return f"`{fmr1['genotype']}` (CI `{fmr1['ci']}`, {_repeat_class(fmr1)})" if fmr1 else "Not called"
 
         def _eh_cell(b: dict[str, Any] | None) -> str:
             if not b or b.get("expansion_hunter", {}).get("status") != "OK":
@@ -1517,7 +1563,7 @@ def main() -> None:
             nc = _repeat_no_calls(eh)
             if eh["n_flagged"] == 0:
                 return f"0/{eh['n_loci']} expanded{nc}" if nc else f"0/{eh['n_loci']} expanded (all normal)"
-            return "; ".join(f"{r['locus']} `{r['genotype']}` ({r['classification']})" for r in eh["flagged"]) + nc
+            return "; ".join(f"{r['locus']} `{r['genotype']}` ({_repeat_class(r)})" for r in eh["flagged"]) + nc
 
         def _cyp_cell(b: dict[str, Any] | None) -> str:
             if not b or b.get("cyrius_cyp2d6", {}).get("status") != "OK":
@@ -1536,7 +1582,7 @@ def main() -> None:
             f"| Assay | {male_lbl.title()} | {fem_lbl.title()} |",
             "|---|---|---|",
             f"| **Fragile X (*FMR1* CGG Repeats)** | {_fmr1_cell(male_bam)} | {_fmr1_cell(fem_bam)} |",
-            f"| **Other Repeat Expansions (31 GRCh38 Loci)** | {_eh_cell(male_bam)} | {_eh_cell(fem_bam)} |",
+            f"| **{_eh_loci_title('Other Repeat Expansions', male_bam, fem_bam, 'GRCh38 Loci')}** | {_eh_cell(male_bam)} | {_eh_cell(fem_bam)} |",
             f"| **SMA (*SMN1*/*SMN2* Exon 7 & 2+0)** | {_smn_cell(male_bam)} | {_smn_cell(fem_bam)} |",
             f"| ***CYP2D6* Star Alleles / CNVs / Hybrids** | {_cyp_cell(male_bam)} | {_cyp_cell(fem_bam)} |",
             "",
@@ -1580,7 +1626,7 @@ def main() -> None:
         not_assessed_extra=not_assessed_extra,
         male_x_snv=male_x_snv,
         heading=couple_heading(
-            f"Genetic Carrier Screening & Genome Comparison Summary ({male_lbl.title()} & {fem_lbl.title()})",
+            f"Genetic Carrier Screening & Genome Comparison Summary ({title_label(male_lbl)} & {title_label(fem_lbl)})",
             partners, ref_meta["run_date"],
         ),
         # Read fresh, so a --from-existing-json re-render shows the card as Steps 10 and 11 last left it
