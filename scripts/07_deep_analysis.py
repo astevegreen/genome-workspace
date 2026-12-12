@@ -52,6 +52,7 @@ from lib.pgx import (
     interpret_pgx_profile,
     render_pgx_medication_card,
 )
+from lib.report_md import md_cell
 
 REPO_ROOT = SCRIPT_DIR.parent
 REFERENCE_DIR = REPO_ROOT / "data" / "reference"
@@ -591,7 +592,7 @@ def main() -> None:
             cond = cond[:87] + "..."
         md.append(
             f"| **{r.get('gene') or '.'}** | {r.get('rsid') or '.'} | `{r.get('gt') or '.'}` | "
-            f"{r.get('qc_tier')} ({r.get('dp')}/{r.get('gq')}/{r.get('ab')}) | {r['clinvar_stars_num']}★ | {cond} |"
+            f"{r.get('qc_tier')} ({r.get('dp')}/{r.get('gq')}/{r.get('ab')}) | {r['clinvar_stars_num']}★ | {md_cell(cond)} |"
         )
 
     md.extend([
@@ -607,7 +608,7 @@ def main() -> None:
                 cond = cond[:87] + "..."
             md.append(
                 f"| **{r.get('gene') or '.'}** | {r.get('rsid') or '.'} | `{r.get('gt') or '.'}` | "
-                f"{r.get('clnsig', '')} | {r['clinvar_stars_num']}★ | {cond} |"
+                f"{md_cell(r.get('clnsig', ''))} | {r['clinvar_stars_num']}★ | {md_cell(cond)} |"
             )
 
     out_md = reports_dir / "deep_dive_report.md"

@@ -42,6 +42,7 @@ from lib.genomics import (
     require_contig,
 )
 from lib.identity import load_bam_results
+from lib.report_md import md_cell
 
 REPO_ROOT = SCRIPT_DIR.parent
 REFERENCE_DIR = REPO_ROOT / "data" / "reference"
@@ -518,7 +519,7 @@ def render_plain_language_summary(
             if r.get("not_checked"):
                 md.append(
                     f"| **{r['gene']}** | {r['moi']} | `{r['carrier_variant']}` ({r['carrier_rsid']}) | "
-                    f"{r['carrier_evidence']} | - | **Not checked** ({r['not_checked']}) |"
+                    f"{md_cell(r['carrier_evidence'])} | - | **Not checked** ({r['not_checked']}) |"
                 )
                 continue
             n_rv = r["partner_rare_coding_count"]
@@ -533,7 +534,7 @@ def render_plain_language_summary(
                 status_txt = f"**Review:** {n_rv} rare coding, {n_sv} exonic SV(s)"
             md.append(
                 f"| **{r['gene']}** | {r['moi']} | `{r['carrier_variant']}` ({r['carrier_rsid']}) | "
-                f"{r['carrier_evidence']} | **{r['partner_pct_ge_10x']:.1f}%** | {status_txt} |"
+                f"{md_cell(r['carrier_evidence'])} | **{r['partner_pct_ge_10x']:.1f}%** | {status_txt} |"
             )
         md.append("")
 
@@ -671,7 +672,7 @@ def render_plain_language_summary(
             "- **Spinal Muscular Atrophy (*SMN1*):** Exon 7 copy number & `2+0` silent carriers — clinical test recommended for **both partners** (or SMNCopyNumberCaller on BAM/CRAM).",
             "- **Alpha-Thalassemia (*HBA1/HBA2*):** Common 3.7 kb / 4.2 kb deletions — clinical test recommended for **both partners**.",
             "- **Congenital Adrenal Hyperplasia (*CYP21A2*) & Gaucher Disease (*GBA1*):** Pseudogene homology interferes with short-read calling — clinical panel recommended for **both partners**.",
-            "- **Pharmacogenomics (*CYP2D6*):** Standard VCFs detect `*4` (`rs3892097`) but cannot detect whole-gene deletions/duplications or *CYP2D7* hybrids; once BAM/CRAM files are added, Cyrius/Aldy can resolve full *CYP2D6* star alleles.",
+            "- **Pharmacogenomics (*CYP2D6*):** Standard VCFs detect `*4` (`rs3892097`) but cannot detect whole-gene deletions/duplications or *CYP2D7* hybrids; once BAM/CRAM files are added, Cyrius can resolve full *CYP2D6* star alleles.",
         ])
 
     md.extend([
@@ -1016,15 +1017,15 @@ def main() -> None:
         if r.get("not_checked"):
             md.append(
                 f"| **{r['carrier_partner'].title()}** | **{r['gene']}** | {r['moi']} | "
-                f"`{r['carrier_variant']}` ({r['carrier_rsid']}) | {r['carrier_evidence']} | "
+                f"`{r['carrier_variant']}` ({r['carrier_rsid']}) | {md_cell(r['carrier_evidence'])} | "
                 f"{r['checked_partner'].title()} | - | Not checked ({r['not_checked']}) | - |"
             )
             continue
         rv_str = "None"
         if r["partner_rare_coding_variants"]:
             parts = [
-                f"`{rv['variant_id']}` ({rv['gt']}, {rv['impact']} {rv['consequence']}, "
-                f"{rv.get('hgvsp') or rv.get('hgvsc') or ''}, gnomAD={format_af(rv.get('gnomad_af'), rv.get('gnomad_status'))})"
+                f"`{rv['variant_id']}` ({rv['gt']}, {rv['impact']} {md_cell(rv['consequence'])}, "
+                f"{md_cell(rv.get('hgvsp') or rv.get('hgvsc') or '')}, gnomAD={format_af(rv.get('gnomad_af'), rv.get('gnomad_status'))})"
                 for rv in r["partner_rare_coding_variants"]
             ]
             rv_str = "; ".join(parts)
@@ -1033,7 +1034,7 @@ def main() -> None:
             rv_str = f"{found}; {_n_variants(n_na)} not assessed (VEP unavailable)"
         md.append(
             f"| **{r['carrier_partner'].title()}** | **{r['gene']}** | {r['moi']} | "
-            f"`{r['carrier_variant']}` ({r['carrier_rsid']}) | {r['carrier_evidence']} | "
+            f"`{r['carrier_variant']}` ({r['carrier_rsid']}) | {md_cell(r['carrier_evidence'])} | "
             f"{r['checked_partner'].title()} | **{r['partner_pct_ge_10x']:.2f}%** | {rv_str} | {r['partner_exonic_sv_count']} |"
         )
     if n_partner_vep_na:
@@ -1053,8 +1054,8 @@ def main() -> None:
         for h in maternal_x_snv:
             md.append(
                 f"| **{h['gene']}** | `{h['variant_id']}` | {h['rsid']} | `{h['gt']}` | "
-                f"{h['qc_tier']} ({h['dp']}/{h['gq']}/{h['ab']}) | {h['clnsig']} ({h['clinvar_stars']}★) | "
-                f"{format_af(h.get('gnomad_af'), h.get('gnomad_status'))} | {str(h.get('clndn','')).replace('|','; ').replace('_',' ')[:75]} |"
+                f"{h['qc_tier']} ({h['dp']}/{h['gq']}/{h['ab']}) | {md_cell(h['clnsig'])} ({h['clinvar_stars']}★) | "
+                f"{format_af(h.get('gnomad_af'), h.get('gnomad_status'))} | {md_cell(str(h.get('clndn','')).replace('|','; ').replace('_',' ')[:75])} |"
             )
     else:
         md.append("_None identified._")
@@ -1085,8 +1086,8 @@ def main() -> None:
         for h in ad_acmg_hits:
             md.append(
                 f"| **{h['partner'].title()}** | **{h['gene']}** | `{h['variant_id']}` | {h['rsid']} | `{h['gt']}` | "
-                f"{h['qc_tier']} ({h['dp']}/{h['gq']}/{h['ab']}/{h['mq']}) | {h['clnsig']} ({h['clinvar_stars']}★) | "
-                f"{format_af(h.get('gnomad_af'), h.get('gnomad_status'))} | {str(h.get('clndn','')).replace('|','; ').replace('_',' ')[:75]} |"
+                f"{h['qc_tier']} ({h['dp']}/{h['gq']}/{h['ab']}/{h['mq']}) | {md_cell(h['clnsig'])} ({h['clinvar_stars']}★) | "
+                f"{format_af(h.get('gnomad_af'), h.get('gnomad_status'))} | {md_cell(str(h.get('clndn','')).replace('|','; ').replace('_',' ')[:75])} |"
             )
     else:
         md.append("_None identified._")
@@ -1098,7 +1099,7 @@ def main() -> None:
         for r in novel_acmg_lofs:
             md.append(
                 f"| **{r['partner'].title()}** | **{r['gene']}** | `{r['variant_id']}` | `{r['gt']}` | "
-                f"{r['dp']}/{r['gq']}/{r['ab']} | {r.get('consequence','')} | {r.get('hgvsp') or r.get('hgvsc') or '-'} | "
+                f"{r['dp']}/{r['gq']}/{r['ab']} | {md_cell(r.get('consequence',''))} | {md_cell(r.get('hgvsp') or r.get('hgvsc') or '-')} | "
                 f"{format_af(r.get('gnomad_af'), r.get('gnomad_status'))} |"
             )
     elif any(lof_vep_unavailable.values()):
@@ -1121,7 +1122,7 @@ def main() -> None:
         for a in filtered_artifacts:
             md.append(
                 f"| **{a['partner'].title()}** | **{a['gene'] or '.'}** | `{a['variant_id']}` | {a['rsid']} | "
-                f"{a['clnsig']} ({a['clinvar_stars']}★) | {format_af(a.get('gnomad_af'), a.get('gnomad_status'))} | {a.get('artifact_reason', '')} |"
+                f"{md_cell(a['clnsig'])} ({a['clinvar_stars']}★) | {format_af(a.get('gnomad_af'), a.get('gnomad_status'))} | {a.get('artifact_reason', '')} |"
             )
     else:
         md.append("_None._")
