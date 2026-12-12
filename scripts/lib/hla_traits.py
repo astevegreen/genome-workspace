@@ -21,12 +21,16 @@ NULL_NOTE = "null allele called, not counted"
 
 # Celiac heterodimers: (name, DQA1 allele prefix, DQB1 allele prefix). DQA1 and DQB1 sit next to each
 # other but short reads cannot phase them; a heterodimer formed in trans confers the same risk, so
-# presence of both chains counts either way.
+# presence of both chains counts either way. DQ2.5 here is the classic DQA1*05 with DQB1*02:01 pairing
+# (the DR3 haplotype) and keeps its plain name.
 CELIAC_HETERODIMERS: tuple[tuple[str, str, str], ...] = (
     ("DQ2.5", "HLA-DQA1*05:", "HLA-DQB1*02:01"),
     ("DQ2.2", "HLA-DQA1*02:01", "HLA-DQB1*02:02"),
     ("DQ8", "HLA-DQA1*03:", "HLA-DQB1*03:02"),
 )
+# DQA1*05 with any other DQB1*02 (e.g. DQA1*05 from DR5 and DQB1*02:02 from DR7) also forms DQ2.5, but the
+# two chains are then likely on different chromosomes, so the call says so (D-12).
+DQ25_TRANS = "DQ2.5 (possibly in trans: the two chains on different chromosomes form the same molecule)"
 # Half-DQ2: one chain alone still occurs in a small share of people with celiac disease.
 CELIAC_HALF_CHAINS: tuple[tuple[str, str], ...] = (
     ("DQB1*02 (DQ2 beta chain)", "HLA-DQB1*02:"),
@@ -147,6 +151,8 @@ def _low_note(low_q: list[str], test: str) -> str:
 
 def _celiac_molecules(alleles: set[str], wild: frozenset[str] = frozenset()) -> tuple[list[str], list[str]]:
     full = [name for name, a, b in CELIAC_HETERODIMERS if _has(alleles, a, wild) and _has(alleles, b, wild)]
+    if "DQ2.5" not in full and _has(alleles, "HLA-DQA1*05:", wild) and _has(alleles, "HLA-DQB1*02:", wild):
+        full.insert(0, DQ25_TRANS)
     half = [] if full else [name for name, prefix in CELIAC_HALF_CHAINS if _has(alleles, prefix, wild)]
     return full, half
 
@@ -185,7 +191,13 @@ def interpret_celiac_hla(hla: dict[str, Any]) -> dict[str, Any]:
         }
     if full_c or full_a:
         # A risk molecule that is only possible because of a tie must not read as absent.
-        labels = full_c + [f"possible {m} (tied call)" for m in full_a if m not in full_c]
+        # One DQ2.5 label at most: a confirmed DQ2.5 (classic or in trans) is not repeated as a tied one
+        dq25 = ("DQ2.5", DQ25_TRANS)
+        labels = full_c + [
+            f"possible {m} (tied call)"
+            for m in full_a
+            if m not in full_c and not (m in dq25 and any(c in dq25 for c in full_c))
+        ]
         dqb1 = diploid_slots(gene_slots["HLA-DQB1"], "HLA-DQB1" in dropped)
         dqb1_02_copies = sum(
             1 for cands, _ in dqb1 if len(cands) == 1 and cands[0].startswith("HLA-DQB1*02:") and not is_null_allele(cands[0])
