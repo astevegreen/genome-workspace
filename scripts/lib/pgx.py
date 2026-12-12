@@ -917,8 +917,14 @@ def render_pgx_medication_card(
     sample_label: str,
     ref_meta: dict[str, str],
     pgx_entries: list[dict[str, Any]],
+    pharmcat: dict[str, str] | None = None,
 ) -> str:
-    """Render a concise, clinician-friendly CPIC Tier-1 Pharmacogenomics Medication Card."""
+    """Render a concise, clinician-friendly CPIC Tier-1 Pharmacogenomics Medication Card.
+
+    `pharmcat` maps each card gene to its Step 11 cross-check label (lib.pharmcat.card_pharmcat_labels). When given,
+    the section 2 table gains a last "PharmCAT" column; a card gene missing from it shows "not called". Without it
+    (Steps 7 and 10, or Step 11 with no cross-check) the card is rendered as before.
+    """
     actionable = [e for e in pgx_entries if e["tier"] == "ACTIONABLE"]
     moderate = [e for e in pgx_entries if e["tier"] == "MODERATE"]
 
@@ -954,13 +960,15 @@ def render_pgx_medication_card(
         "",
         "## 2. Complete CPIC Tier-1 Gene Summary",
         "",
-        "| Status | Gene | Diplotype / Genotype | Predicted Phenotype | Key Affected Medications | CPIC Guidance Summary |",
-        "|---|---|---|---|---|---|",
+        "| Status | Gene | Diplotype / Genotype | Predicted Phenotype | Key Affected Medications | CPIC Guidance Summary |"
+        + (" PharmCAT |" if pharmcat is not None else ""),
+        "|---|---|---|---|---|---|" + ("---|" if pharmcat is not None else ""),
     ])
     for e in pgx_entries:
         md.append(
             f"| **{e['tier']}** | **{e['gene']}** | `{e['diplotype']}` | {e['phenotype']} | "
             f"{e['drugs']} | {e['guidance']} |"
+            + (f" {pharmcat.get(str(e['gene']), 'not called')} |" if pharmcat is not None else "")
         )
 
     cyp2d6_bam_resolved = any(
