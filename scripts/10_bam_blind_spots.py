@@ -148,6 +148,53 @@ def count_expanded_alleles(locus: str, genotype: str, male: bool = False) -> int
     return min(n, 1) if male and thresh.get("moi") == "XL" else n
 
 
+# Owner-approved report notes (D-8a, D-8b)
+RECESSIVE_ONE_ALLELE_NOTE = (
+    "One allele in the expanded range; this condition is recessive, so one allele means carrier status."
+)
+RFC1_MOTIF_NOTE = (
+    "Expanded repeat, motif not determined. Only some motifs cause CANVAS (recessive); confirm with a clinical test."
+)
+
+
+def repeat_note(locus: str, moi: str, n_expanded: int | None) -> str:
+    """The report note for a repeat locus: the RFC1 motif caveat when an allele is expanded, and the carrier
+    wording for a recessive (AR) locus with exactly one expanded allele; '' otherwise."""
+    notes: list[str] = []
+    if locus == "RFC1" and (n_expanded or 0) >= 1:
+        notes.append(RFC1_MOTIF_NOTE)
+    if moi == "AR" and n_expanded == 1:
+        notes.append(RECESSIVE_ONE_ALLELE_NOTE)
+    return " ".join(notes)
+
+
+def _ci_bounds(ci: str) -> tuple[str, str] | None:
+    """ExpansionHunter's confidence interval ('29-31/30-75', or '30-32' for one allele) as two genotype strings,
+    the low ends and the high ends ('29/30', '31/75'); None when it does not parse."""
+    lows: list[str] = []
+    highs: list[str] = []
+    for part in str(ci or "").split("/"):
+        lo, sep, hi = part.strip().partition("-")
+        if not sep or not lo.isdigit() or not hi.isdigit():
+            return None
+        lows.append(lo)
+        highs.append(hi)
+    return ("/".join(lows), "/".join(highs)) if lows else None
+
+
+def repeat_ci_borderline(locus: str, ci: str, male: bool = False) -> bool:
+    """True when the confidence interval crosses a class cutoff (D-8c): the low and high ends of the interval give
+    a different classification or a different count of expanded alleles. False with no thresholds or no CI."""
+    if locus not in REPEAT_THRESHOLDS:
+        return False
+    bounds = _ci_bounds(ci)
+    if bounds is None:
+        return False
+    lo, hi = bounds
+    return (classify_repeat_size(locus, lo)[0] != classify_repeat_size(locus, hi)[0]
+            or count_expanded_alleles(locus, lo, male) != count_expanded_alleles(locus, hi, male))
+
+
 def find_alignment_file(sample_label: str) -> Path | None:
     """Locate the first BAM/CRAM file (regular file or symlink) in data/alignments/<label>/."""
     align_dir = REPO_ROOT / "data" / "alignments" / sample_label
@@ -336,7 +383,9 @@ def parse_expansion_hunter(raw: dict[str, Any], sex: str, out_json: Path) -> dic
             # Alleles in the expanded/pathogenic range: with "moi", tells one expanded allele at a recessive
             # locus (carrier) from an affected-range result
             "alleles_expanded": count_expanded_alleles(locus_id, gt, male),
+            "borderline": cls != "NO_CALL" and repeat_ci_borderline(locus_id, ci, male),
         }
+        row["note"] = repeat_note(locus_id, row["moi"], row["alleles_expanded"])
         loci_rows.append(row)
         if cls == "NO_CALL":
             no_call.append(row)  # not assessed, so neither normal nor outside the normal range
@@ -759,21 +808,24 @@ def classify_sv_bam_support(
     clipped_total: int,
     discordant_total: int,
 ) -> str:
-    """Classify read-level BAM support for a short-read CNV/SV call (depth_ratio None: no reads in either flank)."""
+    """Classify read-level BAM support for a short-read CNV/SV call (depth_ratio None: no reads in either flank).
+
+    A depth change reads DEPTH_SUPPORTS_*, not CONFIRMED_* (D-8d): the depth comes from the same BAM the caller
+    used, so it supports the call but is no independent confirmation."""
     st = svtype.upper()
     if depth_ratio is None and st in ("DEL", "LOSS", "DUP", "GAIN"):
         return "NO_FLANK_COVERAGE"  # nothing to compare the depth inside with
     if st in ("DEL", "LOSS"):
         if depth_ratio <= 0.15:
-            return "CONFIRMED_HOM_DEL"
+            return "DEPTH_SUPPORTS_HOM_DEL"
         if depth_ratio <= 0.72:
-            return "CONFIRMED_HET_DEL"
+            return "DEPTH_SUPPORTS_HET_DEL"
         if mapq_inside < 20.0:
             return "LOW_MAPQ_COMPLEX_REGION"
         return "NO_DEPTH_DROP_LIKELY_ARTIFACT_OR_REPEAT"
     if st in ("DUP", "GAIN"):
         if depth_ratio >= 1.30:
-            return "CONFIRMED_DUP_GAIN"
+            return "DEPTH_SUPPORTS_DUP_GAIN"
         if mapq_inside < 20.0:
             return "LOW_MAPQ_COMPLEX_REGION"
         return "NO_DEPTH_GAIN_LIKELY_ARTIFACT_OR_REPEAT"
@@ -782,6 +834,12 @@ def classify_sv_bam_support(
             return "BREAKPOINT_READ_SUPPORT"
         return "WEAK_BREAKPOINT_SUPPORT"
     return "INSPECTED"
+
+
+def current_sv_verdict(verdict: Any) -> str:
+    """A stored SV verdict in today's wording: CONFIRMED_* from a run before D-8d reads DEPTH_SUPPORTS_*."""
+    v = str(verdict)
+    return "DEPTH_SUPPORTS_" + v.removeprefix("CONFIRMED_") if v.startswith("CONFIRMED_") else v
 
 
 def verify_exonic_svs_in_bam(
@@ -1115,8 +1173,8 @@ def render_bam_report(
             "",
             "### Key Clinical Repeat Loci",
             "| Locus | Condition | Repeat Unit | Genotype (Units) | 95% CI | Normal Max | Classification | MOI | "
-            "Alleles expanded | Depth |",
-            "|---|---|---|---|---|---:|---|---|---:|---:|",
+            "Alleles expanded | Depth | Note |",
+            "|---|---|---|---|---|---:|---|---|---:|---:|---|",
         ])
         by_locus = {r["locus"]: r for r in eh_res["loci"]}
         shown: set[str] = set()
@@ -1129,10 +1187,15 @@ def render_bam_report(
             moi = r.get("moi") or REPEAT_THRESHOLDS.get(r["locus"], {}).get("moi") or "unknown"
             n_exp = r["alleles_expanded"] if "alleles_expanded" in r else count_expanded_alleles(
                 r["locus"], r["genotype"], _is_male(eh_res.get("sex_used")))
+            borderline = r["borderline"] if "borderline" in r else (
+                r["classification"] != "NO_CALL"
+                and repeat_ci_borderline(r["locus"], r["ci"], _is_male(eh_res.get("sex_used"))))
+            note = repeat_note(r["locus"], moi, n_exp)
             md.append(
                 f"| **{r['locus']}** | {r['condition']} | `{r['repeat_unit']}` | `{r['genotype']}` | "
                 f"`{r['ci']}` | {r['normal_max'] if r['normal_max'] is not None else '-'} | "
-                f"**{r['classification']}** | {moi} | {'-' if n_exp is None else n_exp} | {r['coverage']}x |"
+                f"**{r['classification']}**{' (borderline)' if borderline else ''} | {moi} | "
+                f"{'-' if n_exp is None else n_exp} | {r['coverage']}x | {note or '-'} |"
             )
     else:
         md.append(f"_Unavailable: {eh_res.get('status')} ({_one_line(eh_res.get('error', ''))})_")
@@ -1152,7 +1215,7 @@ def render_bam_report(
             md.append(
                 f"| **{s['cds_genes']}** | {s['svtype']} `{s['chrom']}:{s['start']:,}-{s['end']:,}` ({s['gt_or_cn']}) | "
                 f"{s['length_bp']:,} bp | {s['inside_dp']}x | {s['flank_dp']}x | **{ratio}** | "
-                f"{s['mapq_inside']} | {s['clipped_reads']} / {s['discordant_pairs']} | **{s['bam_verdict']}** |"
+                f"{s['mapq_inside']} | {s['clipped_reads']} / {s['discordant_pairs']} | **{current_sv_verdict(s['bam_verdict'])}** |"
             )
     else:
         md.append("_No coding-exon CNV/SV calls to verify._")
@@ -1464,7 +1527,9 @@ def rerender_from_cache(
     for key in ("expansion_hunter", "smn", "cyrius_cyp2d6", "hla_t1k"):
         results[key] = reparsed[key] if key in reparsed else stored_result(
             key, {"status": "NOT_RUN", "error": "no cached caller output and none stored"})
-    sv_rows = stored_result("sv_verification", [])
+    # A row stored before D-8d keeps its numbers; only its verdict name is brought up to date
+    sv_rows = [{**s, "bam_verdict": current_sv_verdict(s.get("bam_verdict"))} if isinstance(s, dict) else s
+               for s in stored_result("sv_verification", [])]
     phasing_rows = stored_result("phasing_checks", [])
     ugt_res = stored_result("ugt1a1_ta_repeat", {"status": "NOT_RUN", "error": "none stored"})
 
