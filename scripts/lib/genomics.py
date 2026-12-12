@@ -369,6 +369,24 @@ def record_effective_min_dp(rec: pysam.VariantRecord, sample: Any) -> int:
     return 0
 
 
+class ContigNotInFileError(ValueError):
+    """The contig is not in a VCF/gVCF header, so the file cannot be queried for it.
+
+    pysam raises a bare ValueError ("invalid contig") from fetch() in that case; this subclass lets a
+    caller report the gene as not checked instead of stopping. A contig that is in the header but has no
+    records is not an error: fetch() then yields nothing (0x coverage)."""
+
+    def __init__(self, chrom: str) -> None:
+        super().__init__(f"contig {chrom!r} is not in the file's header")
+        self.chrom = chrom
+
+
+def require_contig(vf: pysam.VariantFile, chrom: str) -> None:
+    """Raise ContigNotInFileError unless `chrom` is a contig in the open file's header."""
+    if chrom not in vf.header.contigs:
+        raise ContigNotInFileError(chrom)
+
+
 def compute_gene_gvcf_coverage(
     gvcf: pysam.VariantFile,
     chrom: str,
@@ -380,7 +398,10 @@ def compute_gene_gvcf_coverage(
       - pct_ge_10x: % of CDS bases covered by FILTER==PASS records with effective MinDP >= 10
       - pct_ge_1x:  % of CDS bases with any coverage (DP >= 1, regardless of FILTER)
       - pct_0x_nocall: % of CDS bases with 0x / no gVCF record
+    Raises ContigNotInFileError when `chrom` is not in the gVCF header.
     """
+    if exons:
+        require_contig(gvcf, chrom)
     total_bp = sum(e - s for s, e in exons)
     bp_ge10_pass = 0
     bp_ge1 = 0
