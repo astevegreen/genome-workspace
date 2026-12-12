@@ -30,6 +30,7 @@ from lib.genomics import (
     parse_info_str,
     parse_revstat_stars,
 )
+from lib.report_md import md_cell
 
 REPO_ROOT = SCRIPT_DIR.parent
 REFERENCE_DIR = REPO_ROOT / "data" / "reference"
@@ -321,14 +322,14 @@ def render_variant_table(rows: list[dict[str, Any]], include_filter_reason: bool
         if len(cond) > 80:
             cond = cond[:77] + "..."
         # ClinVar joins several significances with "|", which would split the Markdown cell
-        clnsig = str(r["clnsig"]).replace("|", "\\|")
+        clnsig = md_cell(r["clnsig"])
         pos_str = f"`{r['chrom']}:{r['pos']} {r['ref']}>{r['alt']}`"
         if len(pos_str) > 36:
             pos_str = f"`{r['chrom']}:{r['pos']} {r['ref'][:8]}..>{r['alt'][:8]}..`"
         row_str = (
             f"| **{r['gene'] or '.'}**{acmg}{comp} | {pos_str} | {r['rsid']} | "
             f"`{r['gt']}` ({r['zygosity']}) | {qc_str} | {clnsig} ({stars}) | "
-            f"{r['moi']} | {af_str} | {cond} |"
+            f"{r['moi']} | {af_str} | {md_cell(cond)} |"
         )
         if include_filter_reason:
             row_str += f" {r.get('artifact_reason', '')} |"
@@ -518,8 +519,8 @@ def main() -> None:
         for r in novel_acmg_lofs:
             md.append(
                 f"| **{r['gene']}** | `{r['chrom']}:{r['pos']} {r['ref']}>{r['alt']}` | `{r['gt']}` | "
-                f"{r['dp']}/{r['gq']}/{r['ab']} | {r.get('consequence', '')} | "
-                f"{r.get('hgvsp') or r.get('hgvsc') or '-'} | {format_af(r.get('gnomad_af'), r.get('gnomad_status'))} |"
+                f"{r['dp']}/{r['gq']}/{r['ab']} | {md_cell(r.get('consequence', ''))} | "
+                f"{md_cell(r.get('hgvsp') or r.get('hgvsc') or '-')} | {format_af(r.get('gnomad_af'), r.get('gnomad_status'))} |"
             )
         md.append("")
     elif lof_status == "partial":
