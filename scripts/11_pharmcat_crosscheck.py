@@ -57,9 +57,15 @@ def find_pharmcat() -> tuple[str | None, Path | None]:
     if not Path(exe).exists():
         return None, None
     pc_dir = Path(os.environ.get("WGS_TOOLS_DIR", str(DEFAULT_TOOLS_DIR))) / "pharmcat"
-    positions = sorted(pc_dir.glob("pharmcat_positions_*.vcf.bgz"))
-    positions = [p for p in positions if "uniallelic" not in p.name]
+    positions = [p for p in pc_dir.glob("pharmcat_positions_*.vcf.bgz") if "uniallelic" not in p.name]
+    positions.sort(key=positions_sort_key)
     return exe, (positions[-1] if positions else None)
+
+
+def positions_sort_key(path: Path) -> tuple[tuple[int, ...], str]:
+    """Order positions files by the parsed version number (3.10 after 3.9), then by name."""
+    version = path.name.removeprefix("pharmcat_positions_").removesuffix(".vcf.bgz")
+    return tuple(int(n) for n in re.findall(r"\d+", version)), path.name
 
 
 def set_aside_previous(rep_dir: Path) -> list[Path]:
@@ -126,6 +132,16 @@ def remove_path(path: Path) -> None:
         path.unlink(missing_ok=True)
 
 
+def set_aside_on_early_return(label: str, rep_dir: Path) -> None:
+    """A run that cannot cross-check must not leave the last run's result looking current (Step 13 reads it).
+
+    The old output is renamed to <name>.stale, as on the normal path, and the card goes back to its render
+    without the PharmCAT column. Nothing is touched when there is no earlier cross-check.
+    """
+    if set_aside_previous(rep_dir):
+        refresh_card(label, rep_dir, None)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Cross-check the medication card against PharmCAT")
     parser.add_argument("--sample", required=True, help="Sample label from config/samples.tsv")
@@ -142,10 +158,12 @@ def main() -> None:
     exe, positions = find_pharmcat()
     if not exe or not positions:
         print(f"[{label}] PharmCAT not installed (run 'bash scripts/setup_pharmcat.sh' to enable Step 11).")
+        set_aside_on_early_return(label, rep_dir)
         return
     missing = [p.name for p in (card_tsv, gvcf, variants) if not p.exists()]
     if missing:
         print(f"[{label}] Step 11 skipped: missing {', '.join(missing)} (run Steps 1-7 first).")
+        set_aside_on_early_return(label, rep_dir)
         return
 
     stale = set_aside_previous(rep_dir)
