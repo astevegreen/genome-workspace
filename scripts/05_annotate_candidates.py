@@ -203,14 +203,16 @@ def split_biallelic_lofs(
     """Split LoF candidates into (reportable, carrier) by ACMG's biallelic-only gene list.
 
     In an ACMG_SF_BIALLELIC gene a candidate stays reportable only with a second hit in that gene: a homozygous
-    call, another LoF candidate, or a clean ClinVar P/LP call. Otherwise it is a carrier candidate.
+    call, another LoF candidate, or a clean (non-conflicting, non-artifact) ClinVar P/LP call. Otherwise it is a
+    carrier candidate.
     """
     lof_count: dict[str, int] = {}
     for r in novel_lofs:
         lof_count[r["gene"]] = lof_count.get(r["gene"], 0) + 1
     plp_genes: set[str] = set()
     for r in plp_rows:
-        if r.get("artifact_flag", "OK") == "OK":
+        conflicting = r.get("primary_bucket") == "conflicting_plp" or r.get("clinvar_category") == "CONFLICTING_PLP"
+        if r.get("artifact_flag", "OK") == "OK" and not conflicting:
             plp_genes.update(g for g in str(r.get("all_genes") or r.get("gene") or "").split(",") if g)
 
     reportable: list[dict[str, Any]] = []

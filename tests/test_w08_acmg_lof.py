@@ -153,6 +153,16 @@ def test_an_artifact_flagged_plp_call_is_not_a_second_hit() -> None:
     assert reportable == [] and _vids(carriers) == ["1-1050-C-T"]
 
 
+@pytest.mark.parametrize("conflicting", [
+    {"primary_bucket": "conflicting_plp"},
+    {"clinvar_category": "CONFLICTING_PLP"},
+])
+def test_a_conflicting_clinvar_call_is_not_a_second_hit(conflicting: dict[str, Any]) -> None:
+    plp = [{"gene": "MUTYH", "variant_id": "1-1090-G-A", "artifact_flag": "OK", **conflicting}]
+    reportable, carriers = step5.split_biallelic_lofs([_lof("MUTYH", 1050)], plp)
+    assert reportable == [] and _vids(carriers) == ["1-1050-C-T"]
+
+
 def test_one_het_in_a_dominant_acmg_gene_stays_reportable() -> None:
     reportable, carriers = step5.split_biallelic_lofs([_lof("BRCA1", 3050)], [])
     assert _vids(reportable) == ["1-3050-C-T"] and carriers == []
@@ -174,14 +184,18 @@ def _raw_summary() -> dict[str, Any]:
     }
 
 
-def _run_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: list[str]) -> tuple[dict[str, Any], str, Path]:
+def _run_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: list[str], conflicting: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], str, Path]:
     sample = "sample_a"
+    raw = _raw_summary()
+    raw["buckets"]["conflicting_plp"] = conflicting or []
     ref_dir = tmp_path / "data" / "reference"
     reports = tmp_path / "results" / "reports" / sample
     proc = tmp_path / "data" / "processed" / sample
     for d in (ref_dir, reports, proc):
         d.mkdir(parents=True)
-    (reports / "carrier_screen_raw.json").write_text(json.dumps(_raw_summary()), encoding="utf-8")
+    (reports / "carrier_screen_raw.json").write_text(json.dumps(raw), encoding="utf-8")
     _write_vcf(proc / "snp_indel.variants.norm.vcf.gz", body)
     _write_cds_bed(ref_dir / "gencode.v46.cds.nochr.bed.gz")
     monkeypatch.setattr(step5, "REPO_ROOT", tmp_path)
@@ -230,3 +244,23 @@ def test_main_keeps_two_mutyh_hits_in_section_2b(tmp_path: Path, monkeypatch: py
     assert "Possible carrier" not in md and "HFE" not in md
     _, _, step8_lofs = step8.collect_partner_clinical_hits(enriched)
     assert _vids(step8_lofs) == ["1-1050-C-T", "1-1070-C-T"]
+
+
+def test_main_a_conflicting_clinvar_call_in_mutyh_leaves_the_lof_a_carrier_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conflicting = {
+        "gene": "MUTYH", "variant_id": "1-1090-C-T", "chrom": "1", "pos": 1090, "ref": "C", "alt": "T", "rsid": ".",
+        "gt": "0/1", "zygosity": "HET", "qc_tier": "HIGH", "dp": 30, "gq": 99, "ab": 0.5,
+        "clnsig": "Conflicting_classifications_of_pathogenicity", "clinvar_stars": 1, "clinvar_category":
+        "CONFLICTING_PLP", "moi": "AR", "clndn": "Synthetic_disorder", "acmg_sf": True,
+    }
+    data, md, enriched = _run_main(tmp_path, monkeypatch, [_call("1", 1050), _call("1", 1090)], [conflicting])
+
+    # The conflicting call is not scanned as a novel LoF and does not count as the second MUTYH hit
+    assert data["novel_acmg_lof"] == []
+    assert _vids(data["novel_acmg_lof_carrier"]) == ["1-1050-C-T"]
+    assert "MUTYH" not in _section(md, "### 2b.", "## 3.")
+    assert "Possible carrier: one rare high-impact variant in **MUTYH**" in _section(md, "## 4.", "## 5.")
+    _, _, step8_lofs = step8.collect_partner_clinical_hits(enriched)
+    assert step8_lofs == []
