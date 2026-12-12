@@ -129,9 +129,12 @@ def scan_partner_gene_for_rare_coding_variants(
     exons: list[tuple[int, int]],
     api: CachedAnnotationClient,
     splice_pad: int = 10,
+    not_assessed: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Extract all coding/splice variants in partner for `gene` and annotate via cached VEP + gnomAD.
-    Raises ContigNotInFileError, before any annotation query, when `chrom` is not in the VCF header."""
+    Raises ContigNotInFileError, before any annotation query, when `chrom` is not in the VCF header.
+    Calls Ensembl VEP could not annotate (api_error) are not assessed; their variant IDs are appended to
+    `not_assessed` when a list is passed."""
     candidates: list[dict[str, Any]] = []
     vep_inputs: list[tuple[str, str, str, int, str, str]] = []
     seen_vid: set[str] = set()
@@ -187,6 +190,10 @@ def scan_partner_gene_for_rare_coding_variants(
     rare_protein_altering: list[dict[str, Any]] = []
     for c in candidates:
         vinfo = vep_map.get(c["variant_id"], {})
+        if vinfo.get("vep_status") == "api_error":
+            if not_assessed is not None:
+                not_assessed.append(c["variant_id"])
+            continue
         if vinfo.get("impact") not in ("HIGH", "MODERATE"):
             continue
         g_info = api.query_gnomad_variant(c["variant_id"])
@@ -346,6 +353,39 @@ def unassessed_sections(
     return out + list(extra or [])
 
 
+def _n_variants(n: int) -> str:
+    return f"{n} variant{'' if n == 1 else 's'}"
+
+
+def lof_scan_vep_unavailable(enriched_json: Path) -> int:
+    """How many of Step 5's unreported-LoF candidate calls VEP could not annotate (0 when the scan was assessed)."""
+    with open(enriched_json, encoding="utf-8") as f:
+        data = json.load(f)
+    if data.get("novel_acmg_lof_status", "assessed") == "assessed":
+        return 0
+    return int(data.get("novel_acmg_lof_vep_unavailable") or 0)
+
+
+def vep_unavailable_sections(
+    male_lbl: str,
+    fem_lbl: str,
+    partner_rescue_rows: list[dict[str, Any]],
+    lof_vep_unavailable: dict[str, int],
+) -> list[str]:
+    """not_assessed_extra entries for scans that VEP could not fully annotate: the partner rare-variant scan
+    (Step 8) and each partner's unreported loss-of-function scan (Step 5)."""
+    out: list[str] = []
+    for lbl in (male_lbl, fem_lbl):
+        n = sum(r.get("partner_vep_not_assessed") or 0 for r in partner_rescue_rows if r["checked_partner"] == lbl)
+        if n:
+            out.append(f"Partner rare-variant scan: {lbl.title()} (VEP unavailable for {_n_variants(n)})")
+    for lbl in (male_lbl, fem_lbl):
+        n = lof_vep_unavailable.get(lbl) or 0
+        if n:
+            out.append(f"Unreported loss-of-function scan: {lbl.title()} (VEP unavailable for {_n_variants(n)})")
+    return out
+
+
 def render_plain_language_summary(
     male_lbl: str,
     fem_lbl: str,
@@ -430,6 +470,13 @@ def render_plain_language_summary(
         else f"*(Additionally, {len(shared_sv_only)} gene(s) had shared short-read structural variant calls—{len(shared_sv_only) - len(non_poly_shared_svs)} in known common/HLA regions and {len(non_poly_shared_svs)} in other loci, documented transparently in the technical couple report for future BAM/IGV verification.)*"
     )
 
+    n_vep_na = sum(r.get("partner_vep_not_assessed") or 0 for r in partner_rescue_rows)
+    scan_claim = (
+        f"and scanned every coding exon and splice junction for rare unreported mutations; {_n_variants(n_vep_na)} "
+        "in those genes could not be assessed because the annotation service (Ensembl VEP) was unavailable."
+        if n_vep_na
+        else "AND scanned every coding exon and splice junction for any rare unreported mutation."
+    )
     md.extend([
         "",
         f"1. **Shared Recessive Disease Genes (25% Offspring Risk):** **{len(shared_snv_matches)}** shared SNV/indel or SNV+SV carrier gene(s) found. {sv_exec_note}",
@@ -453,7 +500,7 @@ def render_plain_language_summary(
         "",
         "## 2. Individual Carrier Variants & Partner Verification",
         "",
-        "Almost everyone is a healthy silent carrier of 2–7 recessive conditions. For **every** non-X/MT gene where one partner carried a variant, we verified that the other partner's DNA was read cleanly (`>=10x PASS`) AND scanned every coding exon and splice junction for any rare unreported mutation.",
+        "Almost everyone is a healthy silent carrier of 2–7 recessive conditions. For **every** non-X/MT gene where one partner carried a variant, we verified that the other partner's DNA was read cleanly (`>=10x PASS`) " + scan_claim,
         "",
     ])
 
@@ -476,11 +523,14 @@ def render_plain_language_summary(
                 continue
             n_rv = r["partner_rare_coding_count"]
             n_sv = r["partner_exonic_sv_count"]
-            status_txt = (
-                "**Cleared** (0 rare coding, 0 exonic SVs)"
-                if n_rv == 0 and n_sv == 0
-                else f"**Review:** {n_rv} rare coding, {n_sv} exonic SV(s)"
-            )
+            n_na = r.get("partner_vep_not_assessed") or 0
+            if n_na:
+                status_txt = (f"**Not fully checked:** {n_rv} rare coding, {n_sv} exonic SV(s); "
+                              f"{_n_variants(n_na)} not assessed (VEP unavailable)")
+            elif n_rv == 0 and n_sv == 0:
+                status_txt = "**Cleared** (0 rare coding, 0 exonic SVs)"
+            else:
+                status_txt = f"**Review:** {n_rv} rare coding, {n_sv} exonic SV(s)"
             md.append(
                 f"| **{r['gene']}** | {r['moi']} | `{r['carrier_variant']}` ({r['carrier_rsid']}) | "
                 f"{r['carrier_evidence']} | **{r['partner_pct_ge_10x']:.1f}%** | {status_txt} |"
@@ -685,6 +735,7 @@ def main() -> None:
         maternal_mt_snv = prev["maternal_mt_snv"]
         ad_acmg_hits = prev["ad_acmg_hits"]
         novel_acmg_lofs = prev["novel_acmg_lofs"]
+        lof_vep_unavailable = prev.get("lof_scan_vep_unavailable") or {}
         filtered_artifacts = prev["filtered_artifacts"]
         tm_merged = pd.read_csv(out_dir / "couple_targeted_markers.tsv", sep="\t")
     else:
@@ -704,6 +755,11 @@ def main() -> None:
         fem_hits, fem_artifacts, fem_novel_lofs = collect_partner_clinical_hits(
             fem_rep / "carrier_screen_enriched.json"
         )
+        # Step 5's unreported-LoF scan may have run without VEP; an empty list then means "not assessed"
+        lof_vep_unavailable = {
+            lbl: lof_scan_vep_unavailable(rep / "carrier_screen_enriched.json")
+            for lbl, rep in ((male_lbl, male_rep), (fem_lbl, fem_rep))
+        }
         male_sv = _read_exonic_sv_tsv(male_rep / "cnv_sv_exonic_clinical.tsv")
         fem_sv = _read_exonic_sv_tsv(fem_rep / "cnv_sv_exonic_clinical.tsv")
 
@@ -788,10 +844,12 @@ def main() -> None:
                     partner_gvf = male_gvf if partner_lbl == male_lbl else fem_gvf
                     # A contig missing from the partner's gVCF or VCF header used to stop the whole step
                     # with a pysam ValueError; the gene now gets a "Not checked" row instead
+                    vep_not_assessed: list[str] = []
                     try:
                         cov = compute_gene_gvcf_coverage(partner_gvf, chrom, exons, min_pass_dp=10)
                         rare_vars = scan_partner_gene_for_rare_coding_variants(
-                            partner_proc / "snp_indel.variants.norm.vcf.gz", gene, chrom, exons, api
+                            partner_proc / "snp_indel.variants.norm.vcf.gz", gene, chrom, exons, api,
+                            not_assessed=vep_not_assessed,
                         )
                     except ContigNotInFileError:
                         partner_rescue_rows.append(_not_checked_rescue_row(
@@ -811,6 +869,8 @@ def main() -> None:
                         "partner_pct_ge_10x": cov["pct_ge_10x"],
                         "partner_rare_coding_count": len(rare_vars),
                         "partner_rare_coding_variants": rare_vars,
+                        # Calls VEP could not annotate: not assessed, so the gene is not "cleared"
+                        "partner_vep_not_assessed": len(vep_not_assessed),
                         "partner_exonic_sv_count": len(partner_svs),
                     })
         finally:
@@ -852,6 +912,9 @@ def main() -> None:
         )
         tm_merged.to_csv(out_dir / "couple_targeted_markers.tsv", sep="\t", index=False)
 
+    not_assessed_extra += vep_unavailable_sections(male_lbl, fem_lbl, partner_rescue_rows, lof_vep_unavailable)
+    n_partner_vep_na = sum(r.get("partner_vep_not_assessed") or 0 for r in partner_rescue_rows)
+
     payload = {
         "reference_metadata": ref_meta,
         "failed_runs": failed_runs,
@@ -864,6 +927,7 @@ def main() -> None:
         "maternal_mt_snv": maternal_mt_snv,
         "ad_acmg_hits": ad_acmg_hits,
         "novel_acmg_lofs": novel_acmg_lofs,
+        "lof_scan_vep_unavailable": lof_vep_unavailable,
         "filtered_artifacts": filtered_artifacts,
         "bam_blind_spots": {male_lbl: male_bam, fem_lbl: fem_bam},
     }
@@ -943,7 +1007,7 @@ def main() -> None:
     md.extend([
         "",
         "## 3. Reciprocal Partner-Gene Audit & Rare/Novel Coding Variant Rescue",
-        "_For every non-X/MT gene where one partner carries a non-artifact ClinVar P/LP or strong Conflicting P/LP variant, we verified the other partner's strict gVCF coding coverage (`>=10x PASS`, conservative `MinDP`) AND scanned all GENCODE v46 CDS exons (±10 bp splice junctions) via Ensembl VEP + gnomAD v4 for any rare (`AF < 1%` or absent) `HIGH`/`MODERATE` impact variants._",
+        "_For every non-X/MT gene where one partner carries a non-artifact ClinVar P/LP or strong Conflicting P/LP variant, we verified the other partner's strict gVCF coding coverage (`>=10x PASS`, conservative `MinDP`) AND sent every variant call in all GENCODE v46 CDS exons (±10 bp splice junctions) to Ensembl VEP + gnomAD v4 to find rare (`AF < 1%` or absent) `HIGH`/`MODERATE` impact variants. A call VEP could not annotate is not assessed and is counted in the table._",
         "",
         "| Carrier | Gene | MOI | Carrier Variant (rsID) | Evidence | Partner Checked | Partner CDS ≥10x (`PASS`) | Partner Rare Coding/Splice Variants (`AF<1%`) | Partner Exonic SVs |",
         "|---|---|---|---|---|---|---:|---|---:|",
@@ -964,11 +1028,17 @@ def main() -> None:
                 for rv in r["partner_rare_coding_variants"]
             ]
             rv_str = "; ".join(parts)
+        if n_na := r.get("partner_vep_not_assessed") or 0:
+            found = "None among the assessed calls" if rv_str == "None" else rv_str
+            rv_str = f"{found}; {_n_variants(n_na)} not assessed (VEP unavailable)"
         md.append(
             f"| **{r['carrier_partner'].title()}** | **{r['gene']}** | {r['moi']} | "
             f"`{r['carrier_variant']}` ({r['carrier_rsid']}) | {r['carrier_evidence']} | "
             f"{r['checked_partner'].title()} | **{r['partner_pct_ge_10x']:.2f}%** | {rv_str} | {r['partner_exonic_sv_count']} |"
         )
+    if n_partner_vep_na:
+        md.extend(["", f"_Partner rare-variant scan: {_n_variants(n_partner_vep_na)} not assessed (VEP unavailable). "
+                       "Re-run Step 8 to retry._"])
 
     md.extend([
         "",
@@ -1031,8 +1101,13 @@ def main() -> None:
                 f"{r['dp']}/{r['gq']}/{r['ab']} | {r.get('consequence','')} | {r.get('hgvsp') or r.get('hgvsc') or '-'} | "
                 f"{format_af(r.get('gnomad_af'), r.get('gnomad_status'))} |"
             )
+    elif any(lof_vep_unavailable.values()):
+        md.append("_None identified among the assessed calls._")
     else:
         md.append("_None identified._")
+    for lbl in (male_lbl, fem_lbl):
+        if n := lof_vep_unavailable.get(lbl) or 0:
+            md.append(f"- {lbl.title()}: not assessed (VEP unavailable: {_n_variants(n)}); see Step 5's carrier report.")
 
     md.extend([
         "",

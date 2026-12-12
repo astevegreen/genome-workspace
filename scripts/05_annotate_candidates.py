@@ -82,11 +82,16 @@ def scan_novel_acmg_lof(
     known_plp_vids: set[str],
     api: CachedAnnotationClient,
     clinvar_vcf: Path | None = None,
+    scan_stats: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """
     Scan the ACMG SF v3.3 genes except HFE (GENCODE v46 CDS ±2 bp canonical splice sites)
     for unreported (non-ClinVar P/LP and non-ClinVar Benign/LB) HIGH-impact
     loss-of-function variants with passing call QC and gnomAD v4 AF < 0.1% (or absent).
+
+    Candidate calls that Ensembl VEP could not annotate (api_error) are not assessed. When `scan_stats` is
+    passed, it is filled with "candidates" (calls sent to VEP) and "vep_unavailable" (calls VEP could not
+    annotate), so the caller can report the gap.
     """
     if not cds_bed_gz.exists() or not personal_vcf.exists():
         return []
@@ -185,6 +190,8 @@ def scan_novel_acmg_lof(
     print(f"[Novel ACMG LoF] Running VEP on {len(candidates)} coding/splice calls across {len(LOF_SCAN_GENES)} ACMG SF {ACMG_SF_VERSION} genes...")
     vep_map = api.query_ensembl_vep_batch(vep_batch_inputs)
     vep_failed = [c["variant_id"] for c in candidates if vep_map.get(c["variant_id"], {}).get("vep_status") == "api_error"]
+    if scan_stats is not None:
+        scan_stats.update(candidates=len(candidates), vep_unavailable=len(vep_failed))
     if vep_failed:
         # These calls cannot be assessed this run; api_error results are not cached, so a re-run retries them
         print(
@@ -205,6 +212,19 @@ def scan_novel_acmg_lof(
 
     print(f"[Novel ACMG LoF] Identified {len(novel_lofs)} unreported rare HIGH-impact LoF candidate(s).")
     return novel_lofs
+
+
+def lof_scan_status(scan_stats: dict[str, int]) -> str:
+    """'assessed', 'partial' (VEP failed for some candidate calls) or 'not_assessed' (VEP failed for all)."""
+    failed = scan_stats.get("vep_unavailable", 0)
+    if not failed:
+        return "assessed"
+    return "not_assessed" if failed >= scan_stats.get("candidates", 0) else "partial"
+
+
+def vep_not_assessed_text(n_variants: int) -> str:
+    """The status text for calls the unreported-LoF scan could not assess because VEP failed."""
+    return f"not assessed (VEP unavailable: {n_variants} variant{'' if n_variants == 1 else 's'})"
 
 
 def _alt_allele_count(gt: str) -> int:
@@ -416,6 +436,7 @@ def main() -> None:
     # (conflicting P/LP hits are already reported in their own list)
     known_plp_vids = {r["variant_id"] for r in enriched_rows}
     known_plp_vids |= {r["variant_id"] for r in buckets.get("conflicting_plp", [])}
+    scan_stats: dict[str, int] = {}
     novel_acmg_lofs, lof_carriers = split_biallelic_lofs(
         scan_novel_acmg_lof(
             processed_dir / "snp_indel.variants.norm.vcf.gz",
@@ -423,12 +444,19 @@ def main() -> None:
             known_plp_vids,
             api,
             clinvar_vcf=REFERENCE_DIR / "clinvar_GRCh38.norm.vcf.gz",
+            scan_stats=scan_stats,
         ),
         enriched_rows,
     )
     # Step 8 counts novel_acmg_lof as medically actionable, so carrier-only candidates go in their own list
     data["novel_acmg_lof"] = novel_acmg_lofs
     data["novel_acmg_lof_carrier"] = lof_carriers
+    # A VEP outage must not read as "none found": Steps 8 and 13 read these two keys
+    lof_status = lof_scan_status(scan_stats)
+    lof_vep_unavailable = scan_stats.get("vep_unavailable", 0)
+    data["novel_acmg_lof_status"] = lof_status
+    data["novel_acmg_lof_vep_unavailable"] = lof_vep_unavailable
+    lof_gap = vep_not_assessed_text(lof_vep_unavailable)
     api.save()
 
     pd.DataFrame(enriched_rows).to_csv(
@@ -448,6 +476,9 @@ def main() -> None:
     # Step 4 counts non-reference genotypes only in a full scan, not with the bcftools pre-filter
     non_ref = f" ({stats['non_ref_calls']:,} non-reference genotypes)" if "non_ref_calls" in stats else ""
     counts = data["counts"]
+    lof_summary = {"assessed": str(len(novel_acmg_lofs)), "partial": f"{len(novel_acmg_lofs)}; {lof_gap}"}.get(
+        lof_status, lof_gap
+    )
     md = [
         f"# Personal 30x WGS Carrier Screening & Clinical Variant Report ({args.sample.title()})",
         "",
@@ -461,7 +492,7 @@ def main() -> None:
         "## 1. Run Summary",
         f"- **Personal normalized variant records scanned (GRCh38 primary contigs):** {stats.get('total_variant_records', 0):,}{non_ref}",
         f"- **Incidental / Autosomal Dominant / ACMG SF {ACMG_SF_VERSION} P/LP hits (after artifact filter):** {len(clean_incidental)} *(raw: {counts['incidental_ad_acmg']})*",
-        f"- **Unreported rare `HIGH`-impact LoF variants in ACMG SF {ACMG_SF_VERSION} genes:** {len(novel_acmg_lofs)}",
+        f"- **Unreported rare `HIGH`-impact LoF variants in ACMG SF {ACMG_SF_VERSION} genes:** {lof_summary}",
         f"- **Homozygous / Hemizygous / Potential Compound-Het P/LP hits:** {len(clean_hom_hemi)}",
         f"- **Autosomal Recessive / X-linked Carrier (Het `0/1`) P/LP hits (after artifact filter):** {len(clean_carrier)} *(raw: {counts['carrier_ar_xl']})*",
         f"- **Other P/LP hits (Uncertain/Unmapped MOI, after artifact filter):** {len(clean_unknown)} *(raw: {counts['plp_unknown_moi']})*",
@@ -479,7 +510,9 @@ def main() -> None:
         "",
     ]
 
-    if novel_acmg_lofs:
+    if lof_status == "not_assessed":
+        md.append(f"_{lof_gap[0].upper()}{lof_gap[1:]}. Re-run Step 5 to retry._\n")
+    elif novel_acmg_lofs:
         md.append("| Gene | Variant (GRCh38) | GT | DP/GQ/AB | Consequence | HGVS | gnomAD v4 AF |")
         md.append("|---|---|---|---|---|---|---|")
         for r in novel_acmg_lofs:
@@ -489,8 +522,12 @@ def main() -> None:
                 f"{r.get('hgvsp') or r.get('hgvsc') or '-'} | {format_af(r.get('gnomad_af'), r.get('gnomad_status'))} |"
             )
         md.append("")
+    elif lof_status == "partial":
+        md.append("_None identified among the assessed variants._\n")
     else:
         md.append("_None identified._\n")
+    if lof_status == "partial":
+        md.append(f"_Some calls were {lof_gap}. Re-run Step 5 to retry._\n")
 
     md.extend([
         "## 3. Homozygous / Hemizygous / Potential Compound-Het Candidates",
