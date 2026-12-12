@@ -20,6 +20,35 @@ export PATH="${BIN_DIR}:${PATH}"
 mkdir -p "${TOOLS_DIR}" "${BIN_DIR}"
 cd "${TOOLS_DIR}"
 
+# Pins (W-32b). Every value was copied from what the project publishes; none was computed from a download.
+#   SMNCopyNumberCaller and Cyrius: the commit SHA of the default branch (`gh api repos/Illumina/<repo>/commits/HEAD`);
+#     both repos' last commit is from 14 Oct 2023. The clone is checked out at exactly that commit and verified.
+#   micromamba 2.10.0-0: the "digest" of the micromamba-linux-64 asset of mamba-org/micromamba-releases, equal to
+#     the text of that release's published micromamba-linux-64.sha256 file.
+#   ExpansionHunter v5.0.0: pinned by version and release URL only. Illumina publishes no checksum for it (the
+#     release assets carry no digest and no checksum file), so there is no sha256 check for that one download.
+SMN_COMMIT="0f31d20f4a364e5f92bc520170c5184c11c81183"
+CYRIUS_COMMIT="a2ee08a9d4e7712e76646b4a19357e11d4f6463a"
+MICROMAMBA_VER="2.10.0-0"
+MICROMAMBA_SHA256="701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd"
+
+# Clone <url> at exactly <commit> into <dir>. Built in a temporary directory and moved into place only when the
+# checked-out commit is the pinned one, so a failure leaves nothing installed.
+clone_pinned() {
+  local url="$1" dir="$2" commit="$3" tmp
+  tmp="$(mktemp -d "${TOOLS_DIR}/.clone.XXXXXX")"
+  if git -C "${tmp}" init -q \
+     && git -C "${tmp}" fetch -q --depth 1 "${url}" "${commit}" \
+     && git -C "${tmp}" checkout -q FETCH_HEAD \
+     && [[ "$(git -C "${tmp}" rev-parse HEAD)" == "${commit}" ]]; then
+    mv "${tmp}" "${dir}"
+  else
+    rm -rf "${tmp}"
+    echo "ERROR: could not check out ${url} at ${commit}; nothing was installed." >&2
+    exit 1
+  fi
+}
+
 # 1. ExpansionHunter v5.0.0
 EH_VER="5.0.0"
 EH_DIR="${TOOLS_DIR}/ExpansionHunter-v${EH_VER}-linux_x86_64"
@@ -65,13 +94,13 @@ PY
 # 2. SMNCopyNumberCaller
 if [[ ! -d "${TOOLS_DIR}/SMNCopyNumberCaller" ]]; then
   echo "[2/5] Cloning Illumina/SMNCopyNumberCaller..."
-  git clone --depth 1 https://github.com/Illumina/SMNCopyNumberCaller.git "${TOOLS_DIR}/SMNCopyNumberCaller"
+  clone_pinned https://github.com/Illumina/SMNCopyNumberCaller.git "${TOOLS_DIR}/SMNCopyNumberCaller" "${SMN_COMMIT}"
 fi
 
 # 3. Cyrius (CYP2D6)
 if [[ ! -d "${TOOLS_DIR}/Cyrius" ]]; then
   echo "[3/5] Cloning Illumina/Cyrius..."
-  git clone --depth 1 https://github.com/Illumina/Cyrius.git "${TOOLS_DIR}/Cyrius"
+  clone_pinned https://github.com/Illumina/Cyrius.git "${TOOLS_DIR}/Cyrius" "${CYRIUS_COMMIT}"
 fi
 
 # Patch open_alignment_file in SMNCopyNumberCaller & Cyrius to harmonize chr/no-chr contigs automatically
@@ -200,16 +229,16 @@ export MAMBA_ROOT_PREFIX="${TOOLS_DIR}/mamba"
 
 if [[ ! -x "${MAMBA_BIN}" ]]; then
   mkdir -p "${TOOLS_DIR}/bin"
-  curl -fL --retry 3 -o "${TOOLS_DIR}/micromamba.tar.bz2" "https://micro.mamba.pm/api/micromamba/linux-64/latest"
-  # Python's tarfile handles .bz2 itself, so the bzip2 binary (absent on minimal WSL) isn't needed
-  python3 - "${TOOLS_DIR}/micromamba.tar.bz2" "${TOOLS_DIR}" <<'PY'
-import sys, tarfile
-with tarfile.open(sys.argv[1], "r:bz2") as tf:
-    member = tf.getmember("bin/micromamba")
-    tf.extract(member, sys.argv[2])
-PY
-  chmod +x "${MAMBA_BIN}"
-  rm -f "${TOOLS_DIR}/micromamba.tar.bz2"
+  MM_TMP="${TOOLS_DIR}/.micromamba.part"
+  curl -fL --retry 3 -o "${MM_TMP}" \
+    "https://github.com/mamba-org/micromamba-releases/releases/download/${MICROMAMBA_VER}/micromamba-linux-64"
+  if ! echo "${MICROMAMBA_SHA256}  ${MM_TMP}" | sha256sum -c - >/dev/null 2>&1; then
+    rm -f "${MM_TMP}"
+    echo "ERROR: sha256 mismatch for micromamba ${MICROMAMBA_VER}; nothing was installed." >&2
+    exit 1
+  fi
+  chmod +x "${MM_TMP}"
+  mv "${MM_TMP}" "${MAMBA_BIN}"
 fi
 if [[ ! -e "${T1K_ENV}/bin/run-t1k" ]]; then
   "${MAMBA_BIN}" create -y -p "${T1K_ENV}" -c conda-forge -c bioconda t1k
@@ -229,7 +258,7 @@ if [[ ! -s "${T1K_IDX}/hlaidx_dna_coord.nochr.fa" ]]; then
     export PATH="${T1K_ENV}/bin:${PATH}"
     # Allele sequences from IPD-IMGT/HLA (writes hlaidx/ with *_dna_seq.fa and the .dat file)
     t1k-build.pl -o hlaidx --download IPD-IMGT/HLA
-    HLA_DAT="$(find hlaidx -maxdepth 1 -name '*.dat' | head -n 1)"
+    HLA_DAT="$(find hlaidx -maxdepth 1 -name '*.dat' | sed -n 1p)"
     [[ -n "${HLA_DAT}" ]] || { echo "ERROR: no IPD-IMGT/HLA .dat file after download" >&2; exit 1; }
     # Gene coordinates from GENCODE v46 (same release as setup_references.sh), needed for BAM input
     GTF_GZ="${REPO_ROOT}/data/reference/gencode.v46.basic.annotation.gtf.gz"
@@ -250,8 +279,8 @@ fi
 
 echo "=== Verification ==="
 "${BIN_DIR}/ExpansionHunter" --version
-"${BIN_DIR}/smn_caller.py" --help | head -n 10
-"${BIN_DIR}/star_caller.py" --help | head -n 10
+"${BIN_DIR}/smn_caller.py" --help | sed -n 1,10p
+"${BIN_DIR}/star_caller.py" --help | sed -n 1,10p
 "${MAMBA_BIN}" list -p "${T1K_ENV}" t1k | tail -n 1
 ls -la "${T1K_IDX}"/hlaidx_dna_*.fa
 head -n 2 "${T1K_IDX}/hlaidx_dna_coord.nochr.fa"

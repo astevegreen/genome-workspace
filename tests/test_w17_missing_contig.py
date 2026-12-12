@@ -35,7 +35,7 @@ def _load_script_module(filename: str, mod_name: str):
 
 step8 = _load_script_module("08_couple_carrier_screen.py", "step8_w17_under_test")
 
-ROW_TEXT = "Not checked (contig not in Sampleb's file)"
+ROW_TEXT = "Not checked (contig not in sampleB's file)"
 
 _HEADER = [
     "##fileformat=VCFv4.2",
@@ -177,7 +177,7 @@ def test_gene_on_a_contig_missing_from_the_partner_file_gets_a_not_checked_row(
     payload = json.loads((couple / "couple_carrier_screen.json").read_text(encoding="utf-8"))
     rows = [r for r in payload["partner_rescue"] if r["gene"] == "GENEAR"]
     assert len(rows) == 1
-    assert rows[0]["not_checked"] == "contig not in Sampleb's file"
+    assert rows[0]["not_checked"] == "contig not in sampleB's file"
     assert rows[0]["checked_partner"] == "sampleB" and rows[0]["partner_pct_ge_10x"] is None
 
     report = (couple / "couple_carrier_screening_report.md").read_text(encoding="utf-8")
@@ -186,10 +186,10 @@ def test_gene_on_a_contig_missing_from_the_partner_file_gets_a_not_checked_row(
 
     summary = (couple / "plain_language_summary.md").read_text(encoding="utf-8")
     (row,) = _gene_rows(summary)
-    assert "**Not checked** (contig not in Sampleb's file)" in row and "Cleared" not in row
+    assert "**Not checked** (contig not in sampleB's file)" in row and "Cleared" not in row
     # W-06's unassessed_sections() picks the row up from `not_checked`, so the headline is withheld
     assert step8.NOT_ASSESSED_HEADLINE in summary
-    assert "Partner check: GENEAR in Sampleb (contig not in Sampleb's file)" in summary
+    assert "Partner check: GENEAR in sampleB (contig not in sampleB's file)" in summary
     assert "very reassuring for potential offspring" not in summary
 
 

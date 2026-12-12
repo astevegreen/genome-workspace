@@ -546,3 +546,195 @@ def test_bam_to_cram_option_without_value_is_a_usage_error(cram_tree):
     proc = subprocess.run(["bash", str(SCRIPTS / "bam_to_cram.sh"), str(cram_tree["bam"]), "--out-dir"],
                           env=cram_tree["env"], capture_output=True, text=True, timeout=60)
     assert proc.returncode == 2 and "--out-dir needs a value" in proc.stderr
+
+
+# ---------------------------------------------------------------- setup_pharmcat.sh / setup_bam_tools.sh / setup_prs_references.sh (W-32b)
+
+FAKE_ASSET_CURL = """#!/usr/bin/env bash
+# Serve $ASSET_DIR/<file name of the URL> to the -o file; a missing file is a download error
+out=""; prev=""
+for a in "$@"; do [[ "${prev}" == -o ]] && out="${a}"; prev="${a}"; done
+src="${ASSET_DIR}/$(basename "${@: -1}")"
+[[ -f "${src}" ]] || exit 22
+cp "${src}" "${out}"
+"""
+
+FAKE_MAMBA = """#!/usr/bin/env bash
+echo "micromamba $*" >> "${TOOL_LOG}"
+"""
+
+FAKE_EXIT_0 = """#!/usr/bin/env bash
+exit 0
+"""
+
+
+def _bcftools_stub(version: str) -> str:
+    return f"#!/usr/bin/env bash\necho 'bcftools {version}'\n"
+
+
+@pytest.fixture
+def pharmcat(tmp_path):
+    """setup_pharmcat.sh in a tmp HOME with stub micromamba, java, bcftools, python and curl (served from assets/)."""
+    home = tmp_path / "home"
+    tools = home / ".local" / "opt" / "wgs_tools"
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    stubs = tmp_path / "stub bin"
+    _exe(stubs / "curl", FAKE_ASSET_CURL)
+    _exe(tools / "bin" / "micromamba", FAKE_MAMBA)
+    env_bin = tools / "pharmcat-env" / "bin"
+    _exe(env_bin / "java", "#!/usr/bin/env bash\necho 'openjdk version \"21\"' >&2\n")
+    _exe(env_bin / "bcftools", _bcftools_stub("1.25"))
+    _exe(env_bin / "bgzip", FAKE_EXIT_0)
+    _exe(env_bin / "python", FAKE_EXIT_0)
+    env = {**os.environ, "HOME": str(home), "WGS_TOOLS_DIR": str(tools), "ASSET_DIR": str(assets),
+           "TOOL_LOG": str(tmp_path / "tools.log"), "PATH": f"{stubs}{os.pathsep}{os.environ.get('PATH', '')}"}
+    return {"script": SCRIPTS / "setup_pharmcat.sh", "home": home, "tools": tools, "assets": assets, "env": env,
+            "pc_dir": tools / "pharmcat", "wrapper": home / ".local" / "bin" / "pharmcat_pipeline",
+            "log": tmp_path / "tools.log", "tmp": tmp_path}
+
+
+def _run_setup(script: Path, env: dict) -> subprocess.CompletedProcess:
+    return subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=60)
+
+
+def _serve_pharmcat_assets(assets: Path) -> dict[str, str]:
+    """Synthetic release files in assets/, and the sha256 of each by its published name."""
+    import hashlib
+    import tarfile
+    ver = "3.4.0"
+    src = assets / "src"
+    (src / "pharmcat").mkdir(parents=True)
+    (src / "pharmcat" / "pharmcat_pipeline").write_text("# synthetic\n", encoding="utf-8")
+    with tarfile.open(assets / f"pharmcat-pipeline-{ver}.tar.gz", "w:gz") as tf:
+        tf.add(src / "pharmcat" / "pharmcat_pipeline", arcname="pharmcat/pharmcat_pipeline")
+    (assets / f"pharmcat_positions_{ver}.vcf.bgz").write_bytes(b"synthetic bgz")
+    (assets / f"pharmcat_positions_{ver}.vcf.bgz.csi").write_bytes(b"synthetic csi")
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in assets.iterdir() if p.is_file()}
+
+
+def _script_with_pins(script: Path, dest: Path, shas: dict[str, str]) -> Path:
+    """A copy of setup_pharmcat.sh whose three PharmCAT pins match the synthetic assets."""
+    import re
+    text = script.read_text(encoding="utf-8")
+    for var, name in (("PHARMCAT_PIPELINE_SHA256", "pharmcat-pipeline-3.4.0.tar.gz"),
+                      ("PHARMCAT_POSITIONS_SHA256", "pharmcat_positions_3.4.0.vcf.bgz"),
+                      ("PHARMCAT_POSITIONS_CSI_SHA256", "pharmcat_positions_3.4.0.vcf.bgz.csi")):
+        text, n = re.subn(rf'^{var}="[0-9a-f]{{64}}"', f'{var}="{shas[name]}"', text, flags=re.M)
+        assert n == 1, var
+    dest.write_text(text, encoding="utf-8", newline="\n")
+    return dest
+
+
+def test_setup_pharmcat_checksum_mismatch_fails_loudly_and_installs_nothing(pharmcat):
+    _serve_pharmcat_assets(pharmcat["assets"])  # synthetic bytes never match the real pinned sha256 values
+    proc = _run_setup(pharmcat["script"], pharmcat["env"])
+    assert proc.returncode == 1 and "sha256 mismatch" in proc.stderr
+    assert not pharmcat["pc_dir"].exists() and not pharmcat["wrapper"].exists()
+    assert not list(pharmcat["tools"].glob(".pharmcat-setup.*"))
+
+
+def test_setup_pharmcat_failed_upgrade_keeps_the_old_install_and_wrapper(pharmcat):
+    _serve_pharmcat_assets(pharmcat["assets"])
+    pharmcat["pc_dir"].mkdir(parents=True)
+    (pharmcat["pc_dir"] / "old_marker").write_text("old", encoding="utf-8")
+    pharmcat["wrapper"].parent.mkdir(parents=True)
+    pharmcat["wrapper"].write_text("old wrapper", encoding="utf-8")
+    proc = _run_setup(pharmcat["script"], pharmcat["env"])
+    assert proc.returncode == 1
+    assert (pharmcat["pc_dir"] / "old_marker").read_text(encoding="utf-8") == "old"
+    assert pharmcat["wrapper"].read_text(encoding="utf-8") == "old wrapper"
+
+
+def test_setup_pharmcat_good_downloads_replace_the_old_install_in_one_swap(pharmcat):
+    shas = _serve_pharmcat_assets(pharmcat["assets"])
+    script = _script_with_pins(pharmcat["script"], pharmcat["tmp"] / "setup_pharmcat.sh", shas)
+    pharmcat["pc_dir"].mkdir(parents=True)
+    (pharmcat["pc_dir"] / "old_marker").write_text("old", encoding="utf-8")
+    proc = _run_setup(script, pharmcat["env"])
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert not (pharmcat["pc_dir"] / "old_marker").exists()
+    assert (pharmcat["pc_dir"] / "pharmcat_positions_3.4.0.vcf.bgz").read_bytes() == b"synthetic bgz"
+    assert (pharmcat["pc_dir"] / ".installed-3.4.0").read_text(encoding="utf-8").strip() == "pharmcat/pharmcat_pipeline"
+    assert str(pharmcat["pc_dir"] / "pharmcat" / "pharmcat_pipeline") in pharmcat["wrapper"].read_text(encoding="utf-8")
+    assert not list(pharmcat["tools"].glob(".pharmcat-setup.*"))
+
+
+def test_setup_pharmcat_refuses_a_version_without_a_pinned_checksum(pharmcat):
+    proc = _run_setup(pharmcat["script"], {**pharmcat["env"], "PHARMCAT_VER": "9.9.9"})
+    assert proc.returncode == 1 and "no pinned sha256" in proc.stderr and not pharmcat["pc_dir"].exists()
+
+
+def test_setup_pharmcat_updates_an_older_htslib_environment_to_the_pinned_release(pharmcat):
+    _exe(pharmcat["tools"] / "pharmcat-env" / "bin" / "bcftools", _bcftools_stub("1.24"))
+    pharmcat["pc_dir"].mkdir(parents=True)
+    (pharmcat["pc_dir"] / ".installed-3.4.0").write_text("/old/abs/pharmcat_pipeline", encoding="utf-8")
+    (pharmcat["pc_dir"] / "pharmcat_positions_3.4.0.vcf.bgz").write_bytes(b"x")
+    proc = _run_setup(pharmcat["script"], pharmcat["env"])
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    log = pharmcat["log"].read_text(encoding="utf-8")
+    assert "install -y" in log and "bcftools=1.25" in log and "htslib=1.25" in log
+    assert "/old/abs/pharmcat_pipeline" in pharmcat["wrapper"].read_text(encoding="utf-8")
+
+
+def test_setup_pharmcat_leaves_a_current_environment_alone(pharmcat):
+    pharmcat["pc_dir"].mkdir(parents=True)
+    (pharmcat["pc_dir"] / ".installed-3.4.0").write_text("pharmcat/pharmcat_pipeline", encoding="utf-8")
+    (pharmcat["pc_dir"] / "pharmcat_positions_3.4.0.vcf.bgz").write_bytes(b"x")
+    assert _run_setup(pharmcat["script"], pharmcat["env"]).returncode == 0
+    assert not pharmcat["log"].exists()
+
+
+def _function_text(script: Path, name: str) -> str:
+    lines = script.read_text(encoding="utf-8").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith(f"{name}()"))
+    end = next(i for i in range(start, len(lines)) if lines[i] == "}")
+    return "\n".join(lines[start:end + 1])
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", "-c", "user.email=t@example.test", "-c", "user.name=t", *args], cwd=cwd,
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_setup_bam_tools_clone_pinned_installs_only_the_pinned_commit(tmp_path):
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "-q")
+    (upstream / "f.txt").write_text("one", encoding="utf-8")
+    _git(upstream, "add", ".")
+    _git(upstream, "commit", "-q", "-m", "one")
+    pinned = _git(upstream, "rev-parse", "HEAD")
+    (upstream / "f.txt").write_text("two", encoding="utf-8")
+    _git(upstream, "commit", "-q", "-am", "two")
+    _git(upstream, "config", "uploadpack.allowAnySHA1InWant", "true")
+    func = _function_text(SCRIPTS / "setup_bam_tools.sh", "clone_pinned")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+
+    def clone(url: str, name: str, commit: str):
+        return subprocess.run(["bash", "-c", f'set -euo pipefail\nTOOLS_DIR="{tools}"\n{func}\nclone_pinned "{url}" "{tools}/{name}" "{commit}"'],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+
+    good = clone(upstream.as_uri(), "good", pinned)
+    assert good.returncode == 0, good.stderr
+    assert (tools / "good" / "f.txt").read_text(encoding="utf-8") == "one"
+    bad = clone(upstream.as_uri(), "bad", "0" * 40)
+    assert bad.returncode == 1 and "nothing was installed" in bad.stderr
+    assert not (tools / "bad").exists() and not list(tools.glob(".clone.*"))
+
+
+def test_setup_scripts_pin_their_downloads_and_do_not_pipe_help_into_head():
+    import re
+    bam = (SCRIPTS / "setup_bam_tools.sh").read_text(encoding="utf-8")
+    assert not re.search(r"--help\s*\|\s*head", bam)
+    assert "git clone" not in bam
+    assert re.search(r'^SMN_COMMIT="[0-9a-f]{40}"$', bam, re.M) and re.search(r'^CYRIUS_COMMIT="[0-9a-f]{40}"$', bam, re.M)
+    pharm = (SCRIPTS / "setup_pharmcat.sh").read_text(encoding="utf-8")
+    for text in (bam, pharm):
+        assert re.search(r'^MICROMAMBA_SHA256="[0-9a-f]{64}"$', text, re.M)
+        assert "sha256sum -c" in text and "micromamba/api" not in text and "micro.mamba.pm" not in text
+    assert 'bcftools=${HTS_VER}' in pharm and 'HTS_VER="1.25"' in pharm
+    prs = (SCRIPTS / "setup_prs_references.sh").read_text(encoding="utf-8")
+    assert "plink2_linux_x86_64_20261107.zip" in prs and "latest" not in prs

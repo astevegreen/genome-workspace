@@ -218,8 +218,8 @@ def _row(md: str, gene: str) -> str:
 
 def _check_summary(md: str) -> None:
     # 3A: a low-quality rs429358 het is no call, not e3/e4
-    assert f"- **Samplea:** `Unresolved (rs429358={LOW_QUALITY}, rs7412=0/0 (REF))`" in md
-    assert "- **Sampleb:** `ε3/ε3" in md
+    assert f"- **sampleA:** `Unresolved (rs429358={LOW_QUALITY}, rs7412=0/0 (REF))`" in md
+    assert "- **sampleB:** `ε3/ε3" in md
     assert "ε3/ε4" not in md
     # 3B: the card's phenotype (F-04), so a no-call marker reads as the card's Indeterminate, never as a genotype
     assert _row(md, "CYP2C19") == "| **CYP2C19** | Indeterminate | Normal Metabolizer | drugs-2c19 |"

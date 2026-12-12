@@ -252,8 +252,8 @@ def test_sv_bam_verdict_by_gene() -> None:
         {"svtype": "DEL", "depth_ratio": 0.5, "bam_verdict": "X", "cds_genes": None},
     ]})
     assert out == {
-        "GENEA": ["DEL ratio=0.01 (CONFIRMED_HOM_DEL)", "DUP ratio=1.00 (NOT_SUPPORTED)"],
-        "GENEB": ["DEL ratio=0.01 (CONFIRMED_HOM_DEL)"],
+        "GENEA": ["DEL ratio=0.01 (DEPTH_SUPPORTS_HOM_DEL)", "DUP ratio=1.00 (NOT_SUPPORTED)"],
+        "GENEB": ["DEL ratio=0.01 (DEPTH_SUPPORTS_HOM_DEL)"],
     }
 
 
@@ -296,12 +296,12 @@ def _summary(**overrides: Any) -> str:
 
 def test_plain_summary_reassuring_path_without_bam() -> None:
     md = _summary()
-    assert md.startswith("# Genetic Carrier Screening & Genome Comparison Summary (Samplea & Sampleb)")
+    assert md.startswith("# Genetic Carrier Screening & Genome Comparison Summary (sampleA & sampleB)")
     # No BAM results: Fragile X and SMA were not assessed, so no overall statement is made
     assert step8.NOT_ASSESSED_HEADLINE in md and "very reassuring" not in md
-    assert "### Samplea's Carrier / Strong Conflicting Variants (Checked in Sampleb)\n_None identified._" in md
-    assert "- **Samplea:** `ε3/ε4`" in md
-    assert "- **Sampleb:** `ε3/ε3 (most common / neutral reference)`" in md
+    assert "### sampleA's Carrier / Strong Conflicting Variants (Checked in sampleB)\n_None identified._" in md
+    assert "- **sampleA:** `ε3/ε4`" in md
+    assert "- **sampleB:** `ε3/ε3 (most common / neutral reference)`" in md
     # 3B comes from the medication cards (F-04), never from the raw marker genotypes
     assert "pgx-variant-row" not in md and "pgx-ref-row" not in md and "always-shown-toxicity-gene" not in md
     assert "_No medication card was found for either partner" in md
@@ -349,14 +349,14 @@ def test_plain_summary_with_findings_and_bam() -> None:
     )
     # sampleB's BAM results lack SMA and FMR1 calls, so no overall statement is made
     assert step8.NOT_ASSESSED_HEADLINE in md and "Summary of the joint comparison" not in md
-    assert "- SMA (SMN1/SMN2): Sampleb (not run)\n- Fragile X (FMR1): Sampleb (not called)\n" in md
+    assert "- SMA (SMN1/SMN2): sampleB (not run)\n- Fragile X (FMR1): sampleB (not called)\n" in md
     assert "**1** shared SNV/indel" in md
     assert "2 gene(s) had shared short-read structural variant calls—1 in known common/HLA regions and 1 in other loci" in md
     assert "| **ACMG SF v3.3 (84 Actionable Genes) & AD** | **2 flagged item(s)** |" in md
     assert "**Cleared** (0 rare coding, 0 exonic SVs)" in md
     assert "**99.0%**" in md
     assert "**Review:** 1 rare coding, 2 exonic SV(s)" in md
-    assert "| **Samplea** | **.** | `1-9-A-G` (rsA) | 30.0000% | BA1 common |" in md
+    assert "| **sampleA** | **.** | `1-9-A-G` (rsA) | 30.0000% | BA1 common |" in md
     assert "SMN1 CN=2, SMN2 CN=1, isCarrier=False (typical)" in md
     assert "`30/31` CGG repeats (CI `29-32/30-33` — **Normal**)" in md
     assert "1/31 flagged: LOCUSQ `10/50` (Intermediate)" in md
@@ -500,7 +500,7 @@ def test_main_fresh_run_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert "## 8. Essential Reproductive Blind-Spot Checklist" in report
 
     plain = (out / "plain_language_summary.md").read_text(encoding="utf-8")
-    assert "- **Samplea:** `ε3/ε4`" in plain
+    assert "- **sampleA:** `ε3/ε4`" in plain
     assert "**Review:** 1 rare coding, 0 exonic SV(s)" in plain
 
 
@@ -552,25 +552,25 @@ def test_main_from_existing_json_rerenders_with_bam(tmp_path: Path, monkeypatch:
     step8.main()
 
     payload = json.loads((out / "couple_carrier_screen.json").read_text(encoding="utf-8"))
-    assert payload["reference_metadata"]["run_date"] != "2000-01-01"  # refreshed to today
+    assert payload["reference_metadata"]["run_date"] == "2000-01-01"  # the original analysis date
     assert payload["bam_blind_spots"]["sampleB"] is None
     assert payload["bam_blind_spots"]["sampleA"]["smn"]["smn1_cn"] == 2
 
     report = (out / "couple_carrier_screening_report.md").read_text(encoding="utf-8")
-    assert "| **Samplea** | M | M | PASS | 1,000 | 2,000 | 0.333 | 5 |" in report
+    assert "| **sampleA** | M | M | PASS | 1,000 | 2,000 | 0.333 | 5 |" in report
     assert ("| **GENESV** | DEL 1,500bp (0/1) | DEL 1,500bp (0/1) | "
-            "Samplea: `DEL ratio=0.98 (NOT_SUPPORTED)` / Sampleb: `-` | BAM audited (Samplea only): verify-note |") in report
+            "sampleA: `DEL ratio=0.98 (NOT_SUPPORTED)` / sampleB: `-` | BAM audited (sampleA only): verify-note |") in report
     assert "| **KANSL1** | DEL 1,500bp (0/1) | DUP 2,500bp (CN=3) |" in report
     assert "Known polymorphic/complex locus: poly-note" in report
     assert "`X:1,000-5,000` (4,000 bp, GT=`CN=1`, BC=1;RC=2) — CDS genes: **GENEX**" in report
     assert "- **MT-GENE** `MT-100-A-G`" in report
-    assert "| **Sampleb** | **GENEAD** | `1-1-A-G` |" in report
+    assert "| **sampleB** | **GENEAD** | `1-1-A-G` |" in report
     assert "HIGH (30/99/0.5/60)" in report
-    assert "| **Samplea** | **GENELOF** | `1-2-A-T` | `0/1` | 20/50/0.45 | stop_gained | c.1A>T | absent |" in report
+    assert "| **sampleA** | **GENELOF** | `1-2-A-T` | `0/1` | 20/50/0.45 | stop_gained | c.1A>T | absent |" in report
     assert "## 6. Filtered False Alarms" in report and "_None._" in report
     assert "SMN1=2, SMN2=2, isCarrier=False, g.27134T>G=False" in report
     assert "## 9. Remaining Reproductive Blind-Spot Checklist" in report
 
     plain = (out / "plain_language_summary.md").read_text(encoding="utf-8")
-    assert "only Samplea's calls have been audited for read-level depth/breakpoint support" in plain
+    assert "only sampleA's calls have been audited for read-level depth/breakpoint support" in plain
     assert "**1** X-linked exonic SV(s)" in plain

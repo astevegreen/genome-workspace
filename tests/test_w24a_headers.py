@@ -211,11 +211,11 @@ def test_step8_main_rerender_writes_the_heading_into_both_reports(tmp_path: Path
     step8.main()
 
     for name, title in [
-        ("couple_carrier_screening_report.md", "Couple Reproductive Carrier Screening Report (Samplea + Sampleb)"),
-        ("plain_language_summary.md", "Genetic Carrier Screening & Genome Comparison Summary (Samplea & Sampleb)"),
+        ("couple_carrier_screening_report.md", "Couple Reproductive Carrier Screening Report (sampleA + sampleB)"),
+        ("plain_language_summary.md", "Genetic Carrier Screening & Genome Comparison Summary (sampleA & sampleB)"),
     ]:
         lines = [ln.rstrip() for ln in (out / name).read_text(encoding="utf-8").splitlines()]
         assert lines[0] == f"# {PREFIX}{title}"
         assert lines[2].startswith("**Run date:** ") and "**Pipeline commit:** abc1234" in lines[2]
-        assert lines[5] == "**Identity check (Samplea):** Sample identity QC: **PASS** — synthetic summary"
-        assert lines[6] == "**Identity check (Sampleb):** Sample identity QC: **FAIL** — synthetic summary"
+        assert lines[5] == "**Identity check (sampleA):** Sample identity QC: **PASS** — synthetic summary"
+        assert lines[6] == "**Identity check (sampleB):** Sample identity QC: **FAIL** — synthetic summary"
