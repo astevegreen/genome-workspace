@@ -119,12 +119,12 @@ def test_classify_repeat_size_boundaries_and_no_calls(step10) -> None:
 
 def test_classify_sv_bam_support_edges(step10) -> None:
     c = step10.classify_sv_bam_support
-    assert c("del", 0.15, 60.0, 0, 0) == "CONFIRMED_HOM_DEL"
-    assert c("LOSS", 0.16, 60.0, 0, 0) == "CONFIRMED_HET_DEL"
-    assert c("DEL", 0.72, 60.0, 0, 0) == "CONFIRMED_HET_DEL"
+    assert c("del", 0.15, 60.0, 0, 0) == "DEPTH_SUPPORTS_HOM_DEL"
+    assert c("LOSS", 0.16, 60.0, 0, 0) == "DEPTH_SUPPORTS_HET_DEL"
+    assert c("DEL", 0.72, 60.0, 0, 0) == "DEPTH_SUPPORTS_HET_DEL"
     assert c("DEL", 0.73, 19.9, 0, 0) == "LOW_MAPQ_COMPLEX_REGION"
     assert c("DEL", 0.73, 20.0, 0, 0) == "NO_DEPTH_DROP_LIKELY_ARTIFACT_OR_REPEAT"
-    assert c("gain", 1.30, 60.0, 0, 0) == "CONFIRMED_DUP_GAIN"
+    assert c("gain", 1.30, 60.0, 0, 0) == "DEPTH_SUPPORTS_DUP_GAIN"
     assert c("DUP", 1.29, 10.0, 0, 0) == "LOW_MAPQ_COMPLEX_REGION"
     assert c("BND", 1.0, 60.0, 5, 0) == "BREAKPOINT_READ_SUPPORT"
     assert c("BND", 1.0, 60.0, 0, 10) == "BREAKPOINT_READ_SUPPORT"
@@ -581,7 +581,7 @@ def test_verify_exonic_svs_confirms_depth_drop(step10, tmp_path: Path) -> None:
     rows = step10.verify_exonic_svs_in_bam(bam, sv, has_chr=True)
     assert [r["cds_genes"] for r in rows] == ["GENEA", "GENEB"]
     gap, flat = rows
-    assert gap["chrom"] == "chr1" and gap["bam_verdict"] == "CONFIRMED_HOM_DEL"
+    assert gap["chrom"] == "chr1" and gap["bam_verdict"] == "DEPTH_SUPPORTS_HOM_DEL"
     assert gap["depth_ratio"] < 0.15 and 9.0 <= gap["flank_dp"] <= 11.0 and gap["mapq_inside"] == 0.0
     assert flat["mapq_inside"] == 60.0 and flat["start"] == 60000 and flat["length_bp"] == 2000
     assert flat["bam_verdict"] == "NO_DEPTH_DROP_LIKELY_ARTIFACT_OR_REPEAT" and 0.9 <= flat["depth_ratio"] <= 1.1
