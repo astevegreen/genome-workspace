@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import html
+import json
 import os
 import re
 import shutil
@@ -170,8 +171,16 @@ def footer_text(md_path: Path, rendered: str | None = None, text: str | None = N
 
 
 def stale_banner(md_path: Path, status_path: Path) -> str:
-    """Banner text when the .md is older than this run's run_status.json; empty when it is current or no status file."""
-    if not status_path.is_file() or md_path.stat().st_mtime >= status_path.stat().st_mtime:
+    """Banner text when the .md is older than this run's start (run_status.json "started_at", epoch seconds).
+
+    Empty when the .md is current, the status file is absent or unreadable, or it has no started_at (older files).
+    run_status.json's own mtime is not used: run_sample.sh writes it when it exits, after every report.
+    """
+    try:
+        started = float(json.loads(status_path.read_text(encoding="utf-8"))["started_at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    if md_path.stat().st_mtime >= started:
         return ""
     day = datetime.date.fromtimestamp(md_path.stat().st_mtime).isoformat()
     return f"Not refreshed in this run: this report's source is from {day}."

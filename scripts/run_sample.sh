@@ -51,6 +51,7 @@ mkdir -p "${PROCESSED_DIR}" "${QC_DIR}" "results/reports/${LABEL}" "data/alignme
 
 # Per-step status for this run, written to results/<label>/run_status.json (temp file + mv) when the script exits, also
 # after a fatal step: ok, skipped or failed, with a short reason. Steps 9 and 10 stay non-fatal; this only records them.
+RUN_STARTED_EPOCH="$(date +%s)"  # Step 12 compares each report's mtime with this to flag reports not refreshed in this run
 STATUS_DIR="results/${LABEL}"
 STATUS_FILE="${STATUS_DIR}/run_status.json"
 STEP_STATUS=()
@@ -64,8 +65,8 @@ write_run_status() {
   mkdir -p "${STATUS_DIR}"
   local tmp="${STATUS_FILE}.tmp.$$" i
   {
-    printf '{\n  "label": "%s",\n  "run_date": "%s",\n  "exit_code": %d,\n  "steps": {\n' \
-      "$(json_str "${LABEL}")" "$(date +%F)" "${code}"
+    printf '{\n  "label": "%s",\n  "run_date": "%s",\n  "started_at": %d,\n  "exit_code": %d,\n  "steps": {\n' \
+      "$(json_str "${LABEL}")" "$(date +%F)" "${RUN_STARTED_EPOCH}" "${code}"
     for i in "${!STEP_STATUS[@]}"; do
       if [[ "${i}" -lt $((${#STEP_STATUS[@]} - 1)) ]]; then printf '%s,\n' "${STEP_STATUS[$i]}"; else printf '%s\n' "${STEP_STATUS[$i]}"; fi
     done

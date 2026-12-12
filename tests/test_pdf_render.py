@@ -184,29 +184,43 @@ def test_footer_gives_report_date_and_render_date(tmp_path):
     assert "Report generated 2026-11-20" in build_html_document("t", "# T\n", footer_text(md, "2026-12-12"))
 
 
-def test_stale_banner_when_md_older_than_run_status(tmp_path):
+def _status_file(tmp_path: Path, started_day: str | None, status_day: str = "2026-12-12") -> Path:
+    import datetime
+    import json
+
+    status = tmp_path / "run_status.json"
+    body = {} if started_day is None else {"started_at": int(datetime.datetime.fromisoformat(started_day + "T12:00:00").timestamp())}
+    status.write_text(json.dumps(body), encoding="utf-8")
+    _set_mtime(status, status_day)
+    return status
+
+
+def test_stale_banner_when_md_older_than_run_start(tmp_path):
     md = tmp_path / "card.md"
     md.write_text("# Card\n", encoding="utf-8")
-    status = tmp_path / "run_status.json"
-    status.write_text("{}", encoding="utf-8")
     _set_mtime(md, "2026-11-20")
-    _set_mtime(status, "2026-12-12")
-    msg = stale_banner(md, status)
+    msg = stale_banner(md, _status_file(tmp_path, "2026-12-10"))
     assert msg == "Not refreshed in this run: this report's source is from 2026-11-20."
     doc = build_html_document("card", "# Card\n", banner=msg)
     assert '<div class="stale-banner">Not refreshed in this run: this report&#x27;s source is from 2026-11-20.</div>' in doc
     assert doc.index('stale-banner">') < doc.index("<h1>")
 
 
-def test_no_banner_when_md_is_current_or_status_absent(tmp_path):
+def test_no_banner_for_md_written_after_start_but_before_status_file(tmp_path):
     md = tmp_path / "card.md"
     md.write_text("# Card\n", encoding="utf-8")
-    status = tmp_path / "run_status.json"
-    assert stale_banner(md, status) == ""  # no run_status.json
-    status.write_text("{}", encoding="utf-8")
-    _set_mtime(status, "2026-12-01")
-    _set_mtime(md, "2026-12-12")
-    assert stale_banner(md, status) == ""
+    _set_mtime(md, "2026-12-11")  # the annual case: status file is written last, at exit
+    assert stale_banner(md, _status_file(tmp_path, "2026-12-10", status_day="2026-12-12")) == ""
+
+
+def test_no_banner_without_started_at_status_file_or_valid_json(tmp_path):
+    md = tmp_path / "card.md"
+    md.write_text("# Card\n", encoding="utf-8")
+    _set_mtime(md, "2026-11-20")
+    assert stale_banner(md, tmp_path / "run_status.json") == ""  # absent
+    assert stale_banner(md, _status_file(tmp_path, None)) == ""  # older file without started_at
+    (tmp_path / "run_status.json").write_text("{not json", encoding="utf-8")
+    assert stale_banner(md, tmp_path / "run_status.json") == ""
     assert '<div class="stale-banner">' not in build_html_document("card", "# Card\n", banner="")
 
 
