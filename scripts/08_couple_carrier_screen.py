@@ -76,8 +76,8 @@ _step10 = _load_step10()
 
 
 def title_label(lbl: str) -> str:
-    """A partner label for a report title: a label with capitals keeps its own case (``sampleA`` stays
-    ``sampleA``, where str.title() gave ``Samplea``); an all-lowercase label is title-cased as in the body."""
+    """A partner label as both Step 8 reports show it: a label with capitals keeps its own case (``sampleA``
+    stays ``sampleA``, where str.title() gave ``Samplea``); an all-lowercase label is title-cased as before."""
     return lbl if any(c.isupper() for c in lbl) else lbl.title()
 
 
@@ -88,7 +88,7 @@ def couple_heading(
     dir). The title is prefixed when either partner's VCF sex check failed."""
     qcs = [(lbl, load_identity_qc(rep_dir)) for lbl, rep_dir in partners]
     prefix = next((p for p in (identity_title_prefix(qc) for _, qc in qcs) if p), "")
-    partner_lines = [f"**Identity check ({lbl.title()}):** {identity_line(qc)}" for lbl, qc in qcs]
+    partner_lines = [f"**Identity check ({title_label(lbl)}):** {identity_line(qc)}" for lbl, qc in qcs]
     header = header_block("", versions=versions, run_date=run_date, extra_lines=partner_lines).rstrip("\n")
     return [f"# {prefix}{title}", "", *header.split("\n")]
 
@@ -320,7 +320,7 @@ def _only_bam_partner(
     """(partner with BAM results, partner without), or None when both or neither have them."""
     if bool(male_bam) == bool(fem_bam):
         return None
-    names = (male_lbl.title(), fem_lbl.title())
+    names = (title_label(male_lbl), title_label(fem_lbl))
     return names if male_bam else names[::-1]
 
 
@@ -328,7 +328,7 @@ def _failed_run_note(failed_runs: list[str] | None) -> list[str]:
     """Report lines saying whose run failed (run_annual_checkup.sh passes the labels), or nothing."""
     if not failed_runs:
         return []
-    names = " and ".join(lbl.title() for lbl in failed_runs)
+    names = " and ".join(title_label(lbl) for lbl in failed_runs)
     return ["", f"> **Pipeline run failed:** the latest run for {names} did not finish cleanly, so the results for {names} "
                 "may come from an earlier run."]
 
@@ -583,11 +583,11 @@ def unassessed_sections(
     out: list[str] = []
     for r in partner_rescue_rows:
         if r.get("not_checked"):
-            out.append(f"Partner check: {r['gene']} in {r['checked_partner'].title()} ({r['not_checked']})")
+            out.append(f"Partner check: {r['gene']} in {title_label(r['checked_partner'])} ({r['not_checked']})")
         elif _partner_check_status(r) == "low_coverage":
-            out.append(f"Partner check: {r['gene']} in {r['checked_partner'].title()} (not cleared: low coverage)")
+            out.append(f"Partner check: {r['gene']} in {title_label(r['checked_partner'])} (not cleared: low coverage)")
     for lbl, bam in ((male_lbl, male_bam), (fem_lbl, fem_bam)):
-        name = lbl.title()
+        name = title_label(lbl)
         if not bam:
             out.append(f"Fragile X, SMA and repeat expansions: {name} (no BAM results)")
             continue
@@ -643,11 +643,11 @@ def vep_unavailable_sections(
     for lbl in (male_lbl, fem_lbl):
         n = sum(r.get("partner_vep_not_assessed") or 0 for r in partner_rescue_rows if r["checked_partner"] == lbl)
         if n:
-            out.append(f"Partner rare-variant scan: {lbl.title()} (VEP unavailable for {_n_variants(n)})")
+            out.append(f"Partner rare-variant scan: {title_label(lbl)} (VEP unavailable for {_n_variants(n)})")
     for lbl in (male_lbl, fem_lbl):
         n = lof_vep_unavailable.get(lbl) or 0
         if n:
-            out.append(f"Unreported loss-of-function scan: {lbl.title()} (VEP unavailable for {_n_variants(n)})")
+            out.append(f"Unreported loss-of-function scan: {title_label(lbl)} (VEP unavailable for {_n_variants(n)})")
     return out
 
 
@@ -661,7 +661,7 @@ def load_pgx_card(rep_dir: Path) -> list[dict[str, Any]] | None:
 
 def _pgx_card_table(male_lbl: str, fem_lbl: str, cards: dict[str, list[dict[str, Any]] | None]) -> list[str]:
     """Section 3B (D-5d): each gene's phenotype from each partner's medication card, not raw marker genotypes."""
-    m_name, f_name = male_lbl.title(), fem_lbl.title()
+    m_name, f_name = title_label(male_lbl), title_label(fem_lbl)
     by_partner: dict[str, dict[str, list[str]]] = {}
     drugs: dict[str, str] = {}
     genes: list[str] = []
@@ -725,7 +725,7 @@ def render_plain_language_summary(
 
     `heading` (from couple_heading) replaces the bare title line: title, versions header and identity lines.
     `pgx_cards` maps each partner label to their medication card rows (load_pgx_card), for section 3B."""
-    m_name, f_name = male_lbl.title(), fem_lbl.title()
+    m_name, f_name = title_label(male_lbl), title_label(fem_lbl)
     male_x_snv = male_x_snv or []
     # The 25% list counts only genes with a recessive (or unknown) inheritance mode; the rest are named apart
     recessive_matches, other_shared = split_shared_by_moi(shared_snv_matches, male_lbl, fem_lbl)
@@ -818,7 +818,7 @@ def render_plain_language_summary(
         ]
 
     def _hit_items(hits: list[dict[str, Any]], who: str | None = None) -> list[tuple[str, str, Any]]:
-        return [(h["gene"], who or str(h.get("partner", "")).title(), h.get("clndn")) for h in hits]
+        return [(h["gene"], who or title_label(str(h.get("partner", ""))), h.get("clndn")) for h in hits]
 
     repeat_conditions = {
         r["locus"]: r.get("condition")
@@ -952,7 +952,7 @@ def render_plain_language_summary(
         md.append("|---|---|---|---|---|")
         for a in filtered_artifacts:
             md.append(
-                f"| **{a['partner'].title()}** | **{a['gene'] or '.'}** | `{a['variant_id']}` ({a['rsid']}) | "
+                f"| **{title_label(a['partner'])}** | **{a['gene'] or '.'}** | `{a['variant_id']}` ({a['rsid']}) | "
                 f"{format_af(a.get('gnomad_af'), a.get('gnomad_status'))} | {a.get('artifact_reason', '')} |"
             )
     else:
@@ -1214,7 +1214,7 @@ def main() -> None:
                         )
                     except ContigNotInFileError:
                         partner_rescue_rows.append(_not_checked_rescue_row(
-                            carrier_lbl, partner_lbl, hit, f"contig not in {partner_lbl.title()}'s file"
+                            carrier_lbl, partner_lbl, hit, f"contig not in {title_label(partner_lbl)}'s file"
                         ))
                         continue
                     partner_svs = (male_sv_genes if partner_lbl == male_lbl else fem_sv_genes).get(gene, [])
@@ -1326,7 +1326,7 @@ def main() -> None:
     for lbl in (male_lbl, fem_lbl):
         q = sex_qc[lbl]
         md.append(
-            f"| **{lbl.title()}** | {q['expected_sex']} | {q['inferred_sex']} | "
+            f"| **{title_label(lbl)}** | {q['expected_sex']} | {q['inferred_sex']} | "
             f"{'UNKNOWN' if q['concordant'] is None else 'PASS' if q['concordant'] else 'FAIL'} | {q['non_par_x_het']:,} | "
             f"{q['non_par_x_hom_hemi']:,} | {q['non_par_x_het_ratio']:.3f} | {q['y_variant_count']:,} |"
         )
@@ -1374,7 +1374,7 @@ def main() -> None:
     audited_tag = f"BAM audited ({only[0]} only)" if only else "BAM audited"
     if shared_sv_only_matches:
         if male_bam or fem_bam:
-            md.append(f"| Gene | {male_lbl.title()} Call(s) | {fem_lbl.title()} Call(s) | BAM Read-Depth Audit ({male_lbl.title()} / {fem_lbl.title()}) | Classification / Note |")
+            md.append(f"| Gene | {title_label(male_lbl)} Call(s) | {title_label(fem_lbl)} Call(s) | BAM Read-Depth Audit ({title_label(male_lbl)} / {title_label(fem_lbl)}) | Classification / Note |")
             md.append("|---|---|---|---|---|")
             for m in shared_sv_only_matches:
                 m_sv_str = "; ".join(f"{s['svtype']} {s['length_bp']:,}bp ({s['gt_or_cn']})" for s in m[f"{male_lbl}_sv"])
@@ -1382,9 +1382,9 @@ def main() -> None:
                 m_b = "; ".join(male_sv_bam.get(m["gene"], ["-"]))
                 f_b = "; ".join(fem_sv_bam.get(m["gene"], ["-"]))
                 tag = "Known polymorphic/complex locus" if m["is_known_polymorphic"] else audited_tag
-                md.append(f"| **{m['gene']}** | {m_sv_str} | {f_sv_str} | {male_lbl.title()}: `{m_b}` / {fem_lbl.title()}: `{f_b}` | {tag}: {m['note']} |")
+                md.append(f"| **{m['gene']}** | {m_sv_str} | {f_sv_str} | {title_label(male_lbl)}: `{m_b}` / {title_label(fem_lbl)}: `{f_b}` | {tag}: {m['note']} |")
         else:
-            md.append(f"| Gene | {male_lbl.title()} Call(s) | {fem_lbl.title()} Call(s) | Classification / Note |")
+            md.append(f"| Gene | {title_label(male_lbl)} Call(s) | {title_label(fem_lbl)} Call(s) | Classification / Note |")
             md.append("|---|---|---|---|")
             for m in shared_sv_only_matches:
                 m_sv_str = "; ".join(f"{s['svtype']} {s['length_bp']:,}bp ({s['gt_or_cn']})" for s in m[f"{male_lbl}_sv"])
@@ -1405,9 +1405,9 @@ def main() -> None:
     for r in partner_rescue_rows:
         if r.get("not_checked"):
             md.append(
-                f"| **{r['carrier_partner'].title()}** | **{r['gene']}** | {r['moi']} | "
+                f"| **{title_label(r['carrier_partner'])}** | **{r['gene']}** | {r['moi']} | "
                 f"`{r['carrier_variant']}` ({r['carrier_rsid']}) | {md_cell(r['carrier_evidence'])} | "
-                f"{r['checked_partner'].title()} | - | Not checked ({r['not_checked']}) | - |"
+                f"{title_label(r['checked_partner'])} | - | Not checked ({r['not_checked']}) | - |"
             )
             continue
         rv_str = "None"
@@ -1422,9 +1422,9 @@ def main() -> None:
             found = "None among the assessed calls" if rv_str == "None" else rv_str
             rv_str = f"{found}; {_n_variants(n_na)} not assessed (VEP unavailable)"
         md.append(
-            f"| **{r['carrier_partner'].title()}** | **{r['gene']}** | {r['moi']} | "
+            f"| **{title_label(r['carrier_partner'])}** | **{r['gene']}** | {r['moi']} | "
             f"`{r['carrier_variant']}` ({r['carrier_rsid']}) | {md_cell(r['carrier_evidence'])} | "
-            f"{r['checked_partner'].title()} | **{r['partner_pct_ge_10x']:.2f}%** | {rv_str} | {r['partner_exonic_sv_count']} |"
+            f"{title_label(r['checked_partner'])} | **{r['partner_pct_ge_10x']:.2f}%** | {rv_str} | {r['partner_exonic_sv_count']} |"
         )
     if n_partner_vep_na:
         md.extend(["", f"_Partner rare-variant scan: {_n_variants(n_partner_vep_na)} not assessed (VEP unavailable). "
@@ -1432,7 +1432,7 @@ def main() -> None:
 
     md.extend([
         "",
-        f"## 4. Maternal X-Linked & Mitochondrial Screening ({fem_lbl.title()})",
+        f"## 4. Maternal X-Linked & Mitochondrial Screening ({title_label(fem_lbl)})",
         "_Maternal X-linked pathogenic variants carry a **50% risk to male offspring** independent of paternal genotype; maternal `MT` variants are transmitted to **100% of offspring**._",
         "",
         "### 4a. Maternal X-Linked SNV/Indels (Non-Artifact ClinVar P/LP or Strong Conflicting)",
@@ -1465,7 +1465,7 @@ def main() -> None:
     else:
         md.append("_None identified._")
 
-    md.extend(["", f"### 4d. Male Partner X-Linked SNV/Indels ({male_lbl.title()}) (Non-Artifact ClinVar P/LP or Strong Conflicting)"])
+    md.extend(["", f"### 4d. Male Partner X-Linked SNV/Indels ({title_label(male_lbl)}) (Non-Artifact ClinVar P/LP or Strong Conflicting)"])
     if male_x_snv:
         md.append(f"_{MALE_X_LINKED_NOTE}_")
         md.append("")
@@ -1489,7 +1489,7 @@ def main() -> None:
         md.append("|---|---|---|---|---|---|---|---|---|")
         for h in ad_acmg_hits:
             md.append(
-                f"| **{h['partner'].title()}** | **{h['gene']}** | `{h['variant_id']}` | {h['rsid']} | `{h['gt']}` | "
+                f"| **{title_label(h['partner'])}** | **{h['gene']}** | `{h['variant_id']}` | {h['rsid']} | `{h['gt']}` | "
                 f"{h['qc_tier']} ({h['dp']}/{h['gq']}/{h['ab']}/{h['mq']}) | {md_cell(h['clnsig'])} ({h['clinvar_stars']}★) | "
                 f"{format_af(h.get('gnomad_af'), h.get('gnomad_status'))} | {md_cell(str(h.get('clndn','')).replace('|','; ').replace('_',' ')[:75])} |"
             )
@@ -1502,7 +1502,7 @@ def main() -> None:
         md.append("|---|---|---|---|---|---|---|---|")
         for r in novel_acmg_lofs:
             md.append(
-                f"| **{r['partner'].title()}** | **{r['gene']}** | `{r['variant_id']}` | `{r['gt']}` | "
+                f"| **{title_label(r['partner'])}** | **{r['gene']}** | `{r['variant_id']}` | `{r['gt']}` | "
                 f"{r['dp']}/{r['gq']}/{r['ab']} | {md_cell(r.get('consequence',''))} | {md_cell(r.get('hgvsp') or r.get('hgvsc') or '-')} | "
                 f"{format_af(r.get('gnomad_af'), r.get('gnomad_status'))} |"
             )
@@ -1512,7 +1512,7 @@ def main() -> None:
         md.append("_None identified._")
     for lbl in (male_lbl, fem_lbl):
         if n := lof_vep_unavailable.get(lbl) or 0:
-            md.append(f"- {lbl.title()}: not assessed (VEP unavailable: {_n_variants(n)}); see Step 5's carrier report.")
+            md.append(f"- {title_label(lbl)}: not assessed (VEP unavailable: {_n_variants(n)}); see Step 5's carrier report.")
 
     md.extend([
         "",
@@ -1525,7 +1525,7 @@ def main() -> None:
         md.append("|---|---|---|---|---|---|---|")
         for a in filtered_artifacts:
             md.append(
-                f"| **{a['partner'].title()}** | **{a['gene'] or '.'}** | `{a['variant_id']}` | {a['rsid']} | "
+                f"| **{title_label(a['partner'])}** | **{a['gene'] or '.'}** | `{a['variant_id']}` | {a['rsid']} | "
                 f"{md_cell(a['clnsig'])} ({a['clinvar_stars']}★) | {format_af(a.get('gnomad_af'), a.get('gnomad_status'))} | {a.get('artifact_reason', '')} |"
             )
     else:
@@ -1534,7 +1534,7 @@ def main() -> None:
     md.extend([
         "",
         "## 7. Side-by-Side Canonical Clinical, PGx & Trait Markers",
-        f"| Category | Gene | rsID | {male_lbl.title()} GT (DP) | {fem_lbl.title()} GT (DP) | Description |",
+        f"| Category | Gene | rsID | {title_label(male_lbl)} GT (DP) | {title_label(fem_lbl)} GT (DP) | Description |",
         "|---|---|---|---|---|---|",
     ])
     for _, r in tm_merged.iterrows():
@@ -1579,7 +1579,7 @@ def main() -> None:
         md.extend([
             "",
             "## 8. BAM-Based Blind-Spot Callers (ExpansionHunter, SMNCopyNumberCaller, Cyrius)",
-            f"| Assay | {male_lbl.title()} | {fem_lbl.title()} |",
+            f"| Assay | {title_label(male_lbl)} | {title_label(fem_lbl)} |",
             "|---|---|---|",
             f"| **Fragile X (*FMR1* CGG Repeats)** | {_fmr1_cell(male_bam)} | {_fmr1_cell(fem_bam)} |",
             f"| **{_eh_loci_title('Other Repeat Expansions', male_bam, fem_bam, 'GRCh38 Loci')}** | {_eh_cell(male_bam)} | {_eh_cell(fem_bam)} |",
