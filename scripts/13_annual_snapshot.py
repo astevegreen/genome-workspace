@@ -34,9 +34,11 @@ from lib.snapshot import (
     build_snapshot,
     clinvar_class,
     diff_snapshots,
-    find_previous_snapshot,
     is_tracked,
+    load_previous_snapshot,
     load_snapshot,
+    snapshot_failed,
+    try_load_snapshot,
     render_changes_report,
     variant_entry,
     write_snapshot,
@@ -197,9 +199,14 @@ def main() -> None:
     run_date = datetime.date.today().isoformat()
     snap_dir = REPO_ROOT / "data" / "snapshots" / label
     snap_path = snap_dir / f"{run_date}.json"
-    if snap_path.exists() and not args.force:
+    existing = try_load_snapshot(snap_path) if snap_path.exists() and not args.force else None
+    if existing is not None and snapshot_failed(existing) and not args.run_failed:
+        # A failed run's snapshot must not stand in for a good re-run: build today's snapshot again.
+        print(f"[{label}] Snapshot {snap_path.name} is from a failed run; building it again.")
+        existing = None
+    if existing is not None:
         print(f"[{label}] Snapshot {snap_path.name} already exists (use --force to overwrite); re-writing the report from it.")
-        new = load_snapshot(snap_path)
+        new = existing
     else:
         print(f"[{label}] Looking up carried variants in the full ClinVar (P/LP, conflicting, VUS)...")
         with tempfile.TemporaryDirectory(dir=proc_dir) as tmp:
@@ -238,8 +245,8 @@ def main() -> None:
 
     if args.run_failed:
         new["meta"]["run_failed"] = True  # also when today's snapshot already existed
-    prev_path = find_previous_snapshot(snap_dir, run_date)
-    old = load_snapshot(prev_path) if prev_path else None
+    previous = load_previous_snapshot(snap_dir, run_date)  # skips failed and unreadable snapshots
+    prev_path, old = previous if previous else (None, None)
     rows = diff_snapshots(old, new, make_lookup(var_vcf, clinvar_vcf)) if old else []
     path = write_report(label, rep_dir, old, new, rows)
     against = f"against {prev_path.name}" if prev_path else "first snapshot, nothing to compare"

@@ -15,12 +15,18 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
+import re
+import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
 from lib.genomics import parse_revstat_stars
 
 SCHEMA_VERSION = 1
+# Schema versions load_snapshot accepts. Version 2 files are read with defaults filled in for missing fields.
+READABLE_SCHEMAS = frozenset({1, 2})
 
 # Ordering of ClinVar germline classes, used to tell an upgrade (toward pathogenic) from a downgrade
 CLASS_RANK: dict[str, float] = {
@@ -67,6 +73,8 @@ def clinvar_class(clnsig: str) -> str:
     if not raw or raw == ".":
         return ""
     primary = raw.split("|")[0].strip().lower()
+    if re.fullmatch(r"vus[-_ ](low|mid|high)", primary):
+        return "VUS"  # ClinVar-style VUS sub-tiers compare as VUS; variant_entry keeps the raw sub-tier
     if primary.startswith("conflicting"):
         return "Conflicting"
     tokens = [t.strip(" _") for t in primary.replace(",", "/").split("/") if t.strip(" _")]
@@ -89,6 +97,20 @@ def clinvar_class(clnsig: str) -> str:
     if lbenign:
         return "Likely benign"
     return f"Other: {raw.split('|')[0].strip()}"
+
+
+_VUS_SUBTIER = re.compile(r"(?:Other: )?(VUS[-_ ](?:low|mid|high))", re.IGNORECASE)
+
+
+def vus_subtier(clnsig_or_class: str) -> str:
+    """The raw 'VUS-low' / 'VUS-mid' / 'VUS-high' text in a CLNSIG value or a stored class, or ''."""
+    m = _VUS_SUBTIER.fullmatch((clnsig_or_class or "").split("|")[0].strip())
+    return m.group(1) if m else ""
+
+
+def canonical_class(cls: str) -> str:
+    """A stored class with VUS sub-tiers (including 'Other: VUS-high' from older snapshots) mapped to 'VUS'."""
+    return "VUS" if vus_subtier(cls) else cls
 
 
 def is_tracked(cls: str) -> bool:
@@ -134,7 +156,7 @@ def variant_entry(
     """One tracked variant as stored in a snapshot."""
     revstat_s, stars = parse_revstat_stars(revstat)
     genes = [g.split(":")[0] for g in (geneinfo or "").split("|") if g and g != "."]
-    return {
+    entry = {
         "gene": ",".join(dict.fromkeys(genes)),
         "clinvar_id": clinvar_id if clinvar_id not in ("", ".") else "",
         "class": clinvar_class(clnsig),
@@ -150,6 +172,9 @@ def variant_entry(
         "qc_tier": "",
         "artifact_flag": "",
     }
+    if subtier := vus_subtier(clnsig):
+        entry["vus_subtier"] = subtier
+    return entry
 
 
 def build_snapshot(
@@ -192,20 +217,86 @@ def build_snapshot(
 
 
 def write_snapshot(path: Path, snap: dict[str, Any]) -> None:
+    """Write via a temp file in the same directory and os.replace, so a crash never leaves a torn snapshot."""
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(json.dumps(snap, indent=1, sort_keys=True) + "\n")
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(snap, indent=1, sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+_VARIANT_DEFAULTS: dict[str, Any] = {
+    "gene": "", "clinvar_id": "", "class": "", "clnsig": "", "review_status": "", "stars": 0, "condition": "",
+    "gt": "", "zygosity": "", "filter": "", "dp": "", "gq": "", "qc_tier": "", "artifact_flag": "",
+}
+
+
+def _fill_defaults(snap: dict[str, Any]) -> dict[str, Any]:
+    """Fill fields a snapshot of another readable schema may lack, and map VUS sub-tiers to VUS."""
+    for key, default in (("label", ""), ("run_date", ""), ("meta", {}), ("variants", {}), ("lof_rescues", {}),
+                         ("medication_card", {}), ("hla_associations", {}), ("pharmcat", {})):
+        if not isinstance(snap.get(key), type(default)):
+            snap[key] = default
+    for key, v in list(snap["variants"].items()):
+        if not isinstance(v, dict):
+            del snap["variants"][key]
+            continue
+        for f, default in _VARIANT_DEFAULTS.items():
+            v.setdefault(f, default)
+        sub = vus_subtier(v["class"])
+        if sub:
+            v.setdefault("vus_subtier", sub)
+            v["class"] = "VUS"
+    return snap
 
 
 def load_snapshot(path: Path) -> dict[str, Any]:
     snap = json.loads(Path(path).read_text(encoding="utf-8"))
-    if snap.get("schema_version") != SCHEMA_VERSION:
-        raise ValueError(f"{path}: snapshot schema {snap.get('schema_version')} (this code reads {SCHEMA_VERSION})")
-    return snap
+    if not isinstance(snap, dict):
+        raise ValueError(f"{path}: not a snapshot (expected a JSON object)")
+    version = snap.get("schema_version", SCHEMA_VERSION)
+    if version not in READABLE_SCHEMAS:
+        raise ValueError(f"{path}: snapshot schema {version} is not supported (this code reads "
+                         f"{', '.join(map(str, sorted(READABLE_SCHEMAS)))}); update the pipeline code before running Step 13")
+    return _fill_defaults(snap)
 
 
-def find_previous_snapshot(snap_dir: Path, run_date: str) -> Path | None:
-    """Latest <date>.json in snap_dir dated strictly before run_date."""
+def try_load_snapshot(path: Path) -> dict[str, Any] | None:
+    """load_snapshot, but an unreadable, truncated or non-snapshot file gives a stderr warning and None.
+
+    A snapshot of an unsupported schema still raises: that file is intact, so skipping it would hide a version problem.
+    """
+    try:
+        return load_snapshot(path)
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"WARNING: skipping unreadable snapshot {path}: {exc}", file=sys.stderr)
+    except json.JSONDecodeError as exc:
+        print(f"WARNING: skipping truncated or corrupt snapshot {path}: {exc}", file=sys.stderr)
+    except ValueError as exc:
+        if "not a snapshot" not in str(exc):
+            raise
+        print(f"WARNING: skipping {exc}", file=sys.stderr)
+    return None
+
+
+def snapshot_failed(snap: dict[str, Any] | None) -> bool:
+    """True when the run that wrote this snapshot was marked failed (meta.run_failed; absent means OK)."""
+    meta = (snap or {}).get("meta")
+    return bool(isinstance(meta, dict) and meta.get("run_failed"))
+
+
+def load_previous_snapshot(snap_dir: Path, run_date: str) -> tuple[Path, dict[str, Any]] | None:
+    """The latest readable, non-failed snapshot dated strictly before run_date, with its content."""
     if not snap_dir.is_dir():
         return None
     # Compare parsed dates, not stems: fromisoformat also accepts the basic form (20260105), which sorts wrongly as text.
@@ -218,7 +309,21 @@ def find_previous_snapshot(snap_dir: Path, run_date: str) -> Path | None:
             continue
         if d < cutoff:
             earlier.append((d, p))
-    return max(earlier)[1] if earlier else None
+    for _, p in sorted(earlier, reverse=True):
+        snap = try_load_snapshot(p)
+        if snap is None:
+            continue
+        if snapshot_failed(snap):
+            print(f"WARNING: not comparing against {p.name}: that run was marked failed", file=sys.stderr)
+            continue
+        return p, snap
+    return None
+
+
+def find_previous_snapshot(snap_dir: Path, run_date: str) -> Path | None:
+    """Path of the latest earlier snapshot that is readable and not from a failed run (see load_previous_snapshot)."""
+    found = load_previous_snapshot(snap_dir, run_date)
+    return found[0] if found else None
 
 
 def _row(section: str, key: str, gene: str, old: str, new: str, note: str = "", direction: str = "") -> dict[str, str]:
@@ -232,7 +337,7 @@ def _stars(n: Any) -> str:
 def _fmt_variant(v: dict[str, Any] | None) -> str:
     if not v:
         return ""
-    return f"{v['class']} ({_stars(v['stars'])})"
+    return f"{canonical_class(v['class'])} ({_stars(v['stars'])})"
 
 
 def _dict_changes(section: str, old: dict[str, dict], new: dict[str, dict], fields: tuple[str, ...]) -> list[dict[str, str]]:
@@ -287,12 +392,13 @@ def diff_snapshots(old: dict[str, Any], new: dict[str, Any], lookup: Lookup | No
         a, b = ov.get(key), nv.get(key)
         gene = (b or a or {}).get("gene", "")
         if a and b:
-            if a["class"] != b["class"]:
+            ca, cb = canonical_class(a["class"]), canonical_class(b["class"])
+            if ca != cb:
                 rows.append(_row("reclassification", key, gene, _fmt_variant(a), _fmt_variant(b),
-                                 b.get("condition", ""), class_direction(a["class"], b["class"])))
+                                 b.get("condition", ""), class_direction(ca, cb)))
             elif a.get("stars") != b.get("stars") or a.get("review_status") != b.get("review_status"):
                 rows.append(_row("review_status", key, gene, f"{a.get('review_status', '')} ({_stars(a.get('stars'))})",
-                                 f"{b.get('review_status', '')} ({_stars(b.get('stars'))})", b["class"],
+                                 f"{b.get('review_status', '')} ({_stars(b.get('stars'))})", canonical_class(b["class"]),
                                  stars_direction(a.get("stars") or 0, b.get("stars") or 0)))
         elif b:
             rows.append(_row("new_finding", key, gene, "", _fmt_variant(b),
@@ -303,7 +409,7 @@ def diff_snapshots(old: dict[str, Any], new: dict[str, Any], lookup: Lookup | No
             if info and info.get("carried") and info.get("class"):
                 cls = info["class"]
                 rows.append(_row("reclassification", key, gene, _fmt_variant(a), f"{cls} (now untracked)",
-                                 a.get("condition", ""), class_direction(a["class"], cls)))
+                                 a.get("condition", ""), class_direction(canonical_class(a["class"]), canonical_class(cls))))
             elif info and info.get("carried"):
                 rows.append(_row("dropped_finding", key, gene, _fmt_variant(a), "",
                                  "Still carried, but no longer in ClinVar."))
