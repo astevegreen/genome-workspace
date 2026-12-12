@@ -394,10 +394,11 @@ def render_identity_report(label: str, qc: dict[str, Any]) -> str:
             f"(het share {_pct(v.get('x_het_ratio'))}) |"
         )
     md.append(f"| Declared sex (`samples.tsv`) | {sex.get('declared') or '—'} | |")
-    md.extend([
-        "",
-        f"_Method: {bam.get('sites', 0):,} autosomal SNVs called in the VCF (PASS, DP >= {SITE_MIN_DP}, GQ >= {SITE_MIN_GQ}, "
-        f"one per {SITE_SPACING // 1_000_000} Mb) re-genotyped from the BAM with bcftools mpileup/call and compared where the "
-        f"BAM has >= {BAM_MIN_DP} reads._",
-    ])
+    if bam.get("status") in ("MATCH", "MISMATCH", "INCONCLUSIVE"):
+        md.extend([
+            "",
+            f"_Method: {bam.get('sites', 0):,} autosomal SNVs called in the VCF (PASS, DP >= {SITE_MIN_DP}, GQ >= {SITE_MIN_GQ}, "
+            f"one per {SITE_SPACING // 1_000_000} Mb) re-genotyped from the BAM with bcftools mpileup/call and compared where the "
+            f"BAM has >= {BAM_MIN_DP} reads._",
+        ])
     return "\n".join(md) + "\n"
