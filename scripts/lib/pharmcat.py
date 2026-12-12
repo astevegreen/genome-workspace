@@ -40,6 +40,18 @@ def _sample_contig(chrom: str, sample_contigs: set[str]) -> str | None:
     return None
 
 
+def _hemizygous(contig: str, pos: int, male: bool) -> bool:
+    """True for a male sample's non-PAR chrX position (one copy, so haploid calls)."""
+    return male and contig in ("X", "chrX") and not any(a <= pos <= b for a, b in GRCH38_X_PARS)
+
+
+def _input_gt(gt: tuple[int | None, ...] | None, filters: list[str]) -> tuple[int | None, ...] | None:
+    """The GT written to PharmCAT's input: a no-call of the same ploidy for a non-PASS record."""
+    if any(f != "PASS" for f in filters):
+        return tuple(None for _ in gt) if gt else (None, None)
+    return gt
+
+
 def _is_ref_block(rec: pysam.VariantRecord) -> bool:
     if rec.alts and any(a not in SYMBOLIC_REF_ALTS for a in rec.alts):
         return False
@@ -77,7 +89,7 @@ def confirmed_reference_positions(
                 continue
             start, end = p.start, p.start + len(p.ref)  # 0-based half-open span of the REF allele
             floor = min_dp
-            if male and contig in ("X", "chrX") and not any(a <= p.pos <= b for a, b in GRCH38_X_PARS):
+            if _hemizygous(contig, p.pos, male):
                 floor = min(min_dp, HEMIZYGOUS_MIN_DP)
             try:
                 overlapping = list(gvcf.fetch(contig, start, end))
@@ -126,6 +138,9 @@ def write_pharmcat_input(
     """Write a bgzipped, indexed VCF of the sample's PGx-region variants plus gVCF-confirmed 0/0 calls.
 
     Only CHROM, POS, ID, REF, ALT, QUAL, FILTER and GT are kept; PharmCAT reads nothing else.
+    PharmCAT does not interpret FILTER, so a non-PASS record is kept with its GT set to a no-call
+    (PharmCAT then sees the position as uncalled, not as reference or as the filtered genotype).
+    For a male sample, non-PAR chrX fills are haploid (`0`), matching the hemizygous variant calls.
     """
     fills = confirmed_reference_positions(gvcf_path, positions_path, min_dp, male=male)
     with pysam.VariantFile(str(variants_vcf)) as vin, pysam.VariantFile(str(positions_path)) as positions:
@@ -143,14 +158,15 @@ def write_pharmcat_input(
         for c, s, e in spans:
             for r in vin.fetch(c, s, e):
                 key = (r.chrom, r.start, tuple(r.alleles))
-                rows.setdefault(key, (r.id, r.qual, list(r.filter.keys()), r.samples[0].get("GT")))
+                filters = list(r.filter.keys())
+                rows.setdefault(key, (r.id, r.qual, filters, _input_gt(r.samples[0].get("GT"), filters)))
         variant_starts = {(c, s) for c, s, _ in rows}
         n_variants = len(rows)
         n_fills = 0
         for contig, pos, ref, alts in fills:
             if (contig, pos - 1) in variant_starts or not alts:
                 continue
-            rows[(contig, pos - 1, (ref, *alts))] = (None, None, [], (0, 0))
+            rows[(contig, pos - 1, (ref, *alts))] = (None, None, [], (0,) if _hemizygous(contig, pos, male) else (0, 0))
             n_fills += 1
 
         header = _minimal_header(vin.header)
