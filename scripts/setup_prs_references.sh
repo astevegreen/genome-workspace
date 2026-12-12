@@ -32,6 +32,10 @@ keep_verified() {
   mv -f "${out}.part" "${out}"
 }
 
+# Pins (W-32b). The plink2 build below is pinned by its dated release file name (20261107). The PLINK 2.0 site
+# publishes no sha256 or md5 for it (the page lists none and the S3 object has no .sha256 file), so there is no
+# checksum check for plink2. The 1000 Genomes files come from the PLINK 2.0 resources page's Dropbox links, which
+# publish no checksums either; they are checked only by plink2 decompressing them and by the psam header test.
 PLINK2=".venv-wsl/bin/plink2"
 if [[ ! -x "${PLINK2}" ]]; then
   echo "[1/4] Installing PLINK 2.0 into ${PLINK2}..."
