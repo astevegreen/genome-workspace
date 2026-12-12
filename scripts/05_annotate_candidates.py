@@ -26,12 +26,14 @@ from lib.constants import ACMG_SF_BIALLELIC, ACMG_SF_GENES, ACMG_SF_VERSION, BA1
 from lib.genomics import (
     assess_artifact_or_common,
     get_reference_metadata,
+    is_strong_conflicting,
     load_gencode_cds,
     parse_info_str,
     parse_revstat_stars,
 )
 from lib.identity import IDENTITY_FAILED_PREFIX as IDENTITY_FAILED_PREFIX  # re-exported for the tests
-from lib.report_md import md_cell
+from lib.identity import bam_results_usable
+from lib.report_md import condition_cell, md_cell, qc_triplet
 from lib.versions import report_heading
 
 REPO_ROOT = SCRIPT_DIR.parent
@@ -144,7 +146,8 @@ def scan_novel_acmg_lof(
                         gq = sample.get("GQ")
                         ploidy = len(gt)
                         min_dp = 6 if ploidy == 1 else 10
-                        if dp is None or dp < min_dp or (gq is not None and gq < 20):
+                        # Step 4's GQ rule: a call with no GQ counts as below the minimum (DEC-4)
+                        if dp is None or dp < min_dp or _step4.gq_below_min(gq):
                             continue
 
                         ad = sample.get("AD")
@@ -316,13 +319,11 @@ def render_variant_table(rows: list[dict[str, Any]], include_filter_reason: bool
         stars = "★" * r["clinvar_stars"] + "☆" * (4 - r["clinvar_stars"])
         acmg = " **[ACMG]**" if r.get("acmg_sf") else ""
         comp = " **[CompHet?]**" if r.get("potential_comphet") else ""
-        qc_str = f"**{r['qc_tier']}** ({r['dp']}/{r['gq']}/{r['ab']})"
+        qc_str = f"**{r['qc_tier']}** ({qc_triplet(r)})"
         af_str = format_af(r.get("gnomad_af"), r.get("gnomad_status"))
         if r.get("gnomad_popmax_af") is not None:
             af_str += f" ({r['gnomad_popmax_pop']}: {format_af(r['gnomad_popmax_af'], 'ok')})"
-        cond = (r.get("clndn") or "").replace("|", "; ").replace("_", " ")
-        if len(cond) > 80:
-            cond = cond[:77] + "..."
+        cond = condition_cell(r.get("clndn"))
         # ClinVar joins several significances with "|", which would split the Markdown cell
         clnsig = md_cell(r["clnsig"])
         pos_str = f"`{r['chrom']}:{r['pos']} {r['ref']}>{r['alt']}`"
@@ -358,6 +359,18 @@ def render_cnv_sv_table(rows: list[dict[str, Any]], max_rows: int = 40) -> str:
     if len(rows) > max_rows:
         lines.append(f"\n_Showing top {max_rows} of {len(rows)} entries; see `cnv_sv_clinical_overlaps.tsv` for full table._")
     return "\n".join(lines) + "\n"
+
+
+def blind_spot_bam_pointer(bam_usable: bool) -> list[str]:
+    """Section 8's pointer to Step 10's report (REP-27). Step 10 runs after this step, so the line is conditional;
+    it is left out when the identity QC failed, because Step 10's results are then withheld."""
+    if not bam_usable:
+        return []
+    return [
+        "",
+        "If Step 10 ran on this sample's alignment file, *SMN1*/*SMN2*, *CYP2D6* and the repeat expansions "
+        "(*FMR1* among them) are called from the BAM: see `bam_blind_spots_report.md`.",
+    ]
 
 
 def main() -> None:
@@ -474,6 +487,12 @@ def main() -> None:
     clean_carrier = [r for r in buckets["carrier_ar_xl"] if r["artifact_flag"] == "OK"]
     clean_unknown = [r for r in buckets["plp_unknown_moi"] if r["artifact_flag"] == "OK"]
 
+    # Strong conflicting P/LP (>=2 P/LP submitters, not outnumbered by B/LB) is shown in the report, as Step 8 uses it
+    conflicting_all = buckets.get("conflicting_plp", [])
+    strong_conflicting = [
+        r for r in conflicting_all if is_strong_conflicting(r) and r.get("artifact_flag", "OK") == "OK"
+    ]
+
     cnv_sv_ok = [x for x in data["cnv_sv_overlaps"] if x["artifact_flag"] == "OK"]
     cnv_sv_flagged = [x for x in data["cnv_sv_overlaps"] if x["artifact_flag"] != "OK"]
 
@@ -505,8 +524,10 @@ def main() -> None:
         f"- **Autosomal Recessive / X-linked Carrier (Het `0/1`) P/LP hits (after artifact filter):** {len(clean_carrier)} *(raw: {counts['carrier_ar_xl']})*",
         f"- **Other P/LP hits (Uncertain/Unmapped MOI, after artifact filter):** {len(clean_unknown)} *(raw: {counts['plp_unknown_moi']})*",
         f"- **Filtered likely artifacts / common polymorphisms (BA1/BS1 or 0★ legacy):** {len(filtered_artifacts)} (listed in Section 6)",
-        f"- **Conflicting-interpretation hits (with P/LP assertions, gnomAD-annotated):** {counts['conflicting_plp']} (see `snp_indel_conflicting_plp.tsv`)",
-        f"- **Risk factor / Drug response hits:** {counts['risk_or_drug']} (see `snp_indel_risk_or_drug.tsv`)",
+        f"- **Conflicting-interpretation hits (with P/LP assertions, gnomAD-annotated):** {counts['conflicting_plp']} "
+        f"({len(strong_conflicting)} with P/LP from ≥2 submitters listed in Section 5b; all in `snp_indel_conflicting_plp.tsv`)",
+        f"- **Risk factor / Drug response hits:** {counts['risk_or_drug']} (tabled in `deep_dive_report.md` sections 4 and 5; "
+        "all in `snp_indel_risk_or_drug.tsv`)",
         f"- **CNV / SV gene-body overlaps with ClinVar P/LP genes:** {len(cnv_sv_ok)} non-artifact ({len(cnv_sv_flagged)} flagged LOH/mega-SV artifacts; see `deep_dive_report.md` for coding-exon filtered view)",
         "",
         f"## 2. Incidental / Autosomal Dominant / ACMG SF {ACMG_SF_VERSION} Findings",
@@ -526,7 +547,7 @@ def main() -> None:
         for r in novel_acmg_lofs:
             md.append(
                 f"| **{r['gene']}** | `{r['chrom']}:{r['pos']} {r['ref']}>{r['alt']}` | `{r['gt']}` | "
-                f"{r['dp']}/{r['gq']}/{r['ab']} | {md_cell(r.get('consequence', ''))} | "
+                f"{qc_triplet(r)} | {md_cell(r.get('consequence', ''))} | "
                 f"{md_cell(r.get('hgvsp') or r.get('hgvsc') or '-')} | {format_af(r.get('gnomad_af'), r.get('gnomad_status'))} |"
             )
         md.append("")
@@ -556,6 +577,13 @@ def main() -> None:
         *([""] if lof_carriers else []),
         "## 5. Other ClinVar P/LP Hits (Uncertain / Uncurated MOI in GenCC)",
         render_variant_table(clean_unknown),
+        "### 5b. Conflicting ClinVar Interpretations with P/LP Support (conflicting — not counted as a finding)",
+        "_ClinVar records with conflicting interpretations where at least 2 submitters assert P/LP and B/LB submitters "
+        "do not outnumber them, excluding automated BA1/BS1 artifacts. "
+        f"The other {len(conflicting_all) - len(strong_conflicting)} conflicting-interpretation hit(s) are only in "
+        "`snp_indel_conflicting_plp.tsv`._",
+        "",
+        render_variant_table(strong_conflicting),
         "## 6. Filtered Likely Artifacts & Common Polymorphisms (Audit Trail)",
         "_Automatically demoted from Sections 2–5 based on ACMG BA1/BS1 allele frequency rules (AF ≥ 5% overall or ≥ 1% for AD), benign blood-group traits, or 0★ legacy somatic entries._",
         "",
@@ -567,7 +595,8 @@ def main() -> None:
         "## 8. Known 30x Short-Read WGS Blind Spots",
         "A negative result above does **not** rule out carrier status in regions poorly resolved by 150 bp short-read WGS: "
         "**SMN1/SMN2**, **FMR1**, **HBA1/HBA2**, **CYP21A2**, **GBA1**, **PMS2**, **PKD1**, **CYP2D6**, and **Repeat Expansions** "
-        "(*HTT*, *DMPK*, *FXN*, *C9orf72*, *ATXN**). See `docs/wgs_blind_spots.md` for details.",
+        "(*HTT*, *DMPK*, *FXN*, *C9orf72*, *ATXN* genes). See `docs/wgs_blind_spots.md` for details.",
+        *blind_spot_bam_pointer(bam_results_usable(reports_dir)),
     ])
 
     report_path = reports_dir / "carrier_screening_report.md"
