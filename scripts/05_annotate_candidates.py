@@ -21,7 +21,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from lib.api_client import CachedAnnotationClient, format_af
-from lib.constants import ACMG_SF_GENES, ACMG_SF_VERSION, NOVEL_LOF_MAX_AF
+from lib.constants import ACMG_SF_BIALLELIC, ACMG_SF_GENES, ACMG_SF_VERSION, NOVEL_LOF_MAX_AF
 from lib.genomics import (
     assess_artifact_or_common,
     get_reference_metadata,
@@ -32,6 +32,9 @@ from lib.genomics import (
 
 REPO_ROOT = SCRIPT_DIR.parent
 REFERENCE_DIR = REPO_ROOT / "data" / "reference"
+
+# ACMG reports HFE only for p.C282Y homozygotes, and an unreported loss-of-function variant is never p.C282Y
+LOF_SCAN_GENES: tuple[str, ...] = tuple(sorted(ACMG_SF_GENES - {"HFE"}))
 
 
 def _is_clinvar_benign(
@@ -66,7 +69,7 @@ def scan_novel_acmg_lof(
     clinvar_vcf: Path | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Scan all 84 ACMG SF v3.3 genes (GENCODE v46 CDS ±2 bp canonical splice sites)
+    Scan the ACMG SF v3.3 genes except HFE (GENCODE v46 CDS ±2 bp canonical splice sites)
     for unreported (non-ClinVar P/LP and non-ClinVar Benign/LB) HIGH-impact
     loss-of-function variants with passing call QC and gnomAD v4 AF < 0.1% (or absent).
     """
@@ -91,7 +94,7 @@ def scan_novel_acmg_lof(
             # A tabix index lists only contigs that carry records; fetch() raises on any other contig
             # (no index at all still raises, as it should)
             indexed_contigs = set(vf.index.keys()) if vf.index is not None else None
-            for gene in sorted(ACMG_SF_GENES):
+            for gene in LOF_SCAN_GENES:
                 entry = cds_by_gene.get(gene)
                 if not entry:
                     continue
@@ -164,7 +167,7 @@ def scan_novel_acmg_lof(
     if not candidates:
         return []
 
-    print(f"[Novel ACMG LoF] Running VEP on {len(candidates)} coding/splice calls across {len(ACMG_SF_GENES)} ACMG SF {ACMG_SF_VERSION} genes...")
+    print(f"[Novel ACMG LoF] Running VEP on {len(candidates)} coding/splice calls across {len(LOF_SCAN_GENES)} ACMG SF {ACMG_SF_VERSION} genes...")
     vep_map = api.query_ensembl_vep_batch(vep_batch_inputs)
     vep_failed = [c["variant_id"] for c in candidates if vep_map.get(c["variant_id"], {}).get("vep_status") == "api_error"]
     if vep_failed:
@@ -187,6 +190,38 @@ def scan_novel_acmg_lof(
 
     print(f"[Novel ACMG LoF] Identified {len(novel_lofs)} unreported rare HIGH-impact LoF candidate(s).")
     return novel_lofs
+
+
+def _alt_allele_count(gt: str) -> int:
+    return sum(1 for a in gt.replace("|", "/").split("/") if a not in ("0", "."))
+
+
+def split_biallelic_lofs(
+    novel_lofs: list[dict[str, Any]],
+    plp_rows: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split LoF candidates into (reportable, carrier) by ACMG's biallelic-only gene list.
+
+    In an ACMG_SF_BIALLELIC gene a candidate stays reportable only with a second hit in that gene: a homozygous
+    call, another LoF candidate, or a clean (non-conflicting, non-artifact) ClinVar P/LP call. Otherwise it is a
+    carrier candidate.
+    """
+    lof_count: dict[str, int] = {}
+    for r in novel_lofs:
+        lof_count[r["gene"]] = lof_count.get(r["gene"], 0) + 1
+    plp_genes: set[str] = set()
+    for r in plp_rows:
+        conflicting = r.get("primary_bucket") == "conflicting_plp" or r.get("clinvar_category") == "CONFLICTING_PLP"
+        if r.get("artifact_flag", "OK") == "OK" and not conflicting:
+            plp_genes.update(g for g in str(r.get("all_genes") or r.get("gene") or "").split(",") if g)
+
+    reportable: list[dict[str, Any]] = []
+    carriers: list[dict[str, Any]] = []
+    for r in novel_lofs:
+        gene = r["gene"]
+        second_hit = lof_count[gene] >= 2 or _alt_allele_count(str(r.get("gt", ""))) >= 2 or gene in plp_genes
+        (carriers if gene in ACMG_SF_BIALLELIC and not second_hit else reportable).append(r)
+    return reportable, carriers
 
 
 def render_variant_table(rows: list[dict[str, Any]], include_filter_reason: bool = False) -> str:
@@ -323,14 +358,19 @@ def main() -> None:
     # (conflicting P/LP hits are already reported in their own list)
     known_plp_vids = {r["variant_id"] for r in enriched_rows}
     known_plp_vids |= {r["variant_id"] for r in buckets.get("conflicting_plp", [])}
-    novel_acmg_lofs = scan_novel_acmg_lof(
-        processed_dir / "snp_indel.variants.norm.vcf.gz",
-        REFERENCE_DIR / "gencode.v46.cds.nochr.bed.gz",
-        known_plp_vids,
-        api,
-        clinvar_vcf=REFERENCE_DIR / "clinvar_GRCh38.norm.vcf.gz",
+    novel_acmg_lofs, lof_carriers = split_biallelic_lofs(
+        scan_novel_acmg_lof(
+            processed_dir / "snp_indel.variants.norm.vcf.gz",
+            REFERENCE_DIR / "gencode.v46.cds.nochr.bed.gz",
+            known_plp_vids,
+            api,
+            clinvar_vcf=REFERENCE_DIR / "clinvar_GRCh38.norm.vcf.gz",
+        ),
+        enriched_rows,
     )
+    # Step 8 counts novel_acmg_lof as medically actionable, so carrier-only candidates go in their own list
     data["novel_acmg_lof"] = novel_acmg_lofs
+    data["novel_acmg_lof_carrier"] = lof_carriers
     api.save()
 
     pd.DataFrame(enriched_rows).to_csv(
@@ -403,6 +443,14 @@ def main() -> None:
         "_Single heterozygous P/LP variants in curated Autosomal Recessive (AR) or X-linked (XL) genes._",
         "",
         render_variant_table(clean_carrier),
+        *[
+            f"- Possible carrier: one rare high-impact variant in **{r['gene']}** (ACMG reports this gene only when "
+            f"two variants are found): `{r['chrom']}:{r['pos']} {r['ref']}>{r['alt']}` `{r['gt']}`, "
+            f"{r.get('consequence') or '-'}, {r.get('hgvsp') or r.get('hgvsc') or '-'}, "
+            f"gnomAD v4 AF {format_af(r.get('gnomad_af'), r.get('gnomad_status'))}"
+            for r in lof_carriers
+        ],
+        *([""] if lof_carriers else []),
         "## 5. Other ClinVar P/LP Hits (Uncertain / Uncurated MOI in GenCC)",
         render_variant_table(clean_unknown),
         "## 6. Filtered Likely Artifacts & Common Polymorphisms (Audit Trail)",
