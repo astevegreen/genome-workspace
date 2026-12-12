@@ -531,9 +531,11 @@ def parse_t1k_genotype(tsv_path: Path) -> dict[str, Any]:
     Parse a T1K *_genotype.tsv (no header):
     gene_name num_diff_alleles allele_1 abundance_1 quality_1 allele_2 abundance_2 quality_2 secondary_alleles
     Alleles with quality <= 0 are dropped (T1K README recommendation); '.' marks a missing/homozygous slot.
+    A named allele that was dropped goes in `dropped`, so a lone kept allele is not read as homozygous.
     """
     genotypes: dict[str, list[str]] = {}
     qualities: dict[str, list[float]] = {}
+    dropped: dict[str, list[str]] = {}
     rows: list[dict[str, Any]] = []
     with open(tsv_path, encoding="utf-8") as f:
         for line in f:
@@ -553,6 +555,8 @@ def parse_t1k_genotype(tsv_path: Path) -> dict[str, Any]:
                 if allele and allele != "." and q > 0:
                     called.append(allele)  # may be a comma-separated list of tied candidates
                     called_q.append(q)
+                elif allele and allele != ".":
+                    dropped.setdefault(gene, []).append(allele)
             genotypes[gene] = called
             qualities[gene] = called_q
             rows.append({
@@ -564,7 +568,7 @@ def parse_t1k_genotype(tsv_path: Path) -> dict[str, Any]:
                 "quality_2": cols[7],
                 "called": "/".join(called) if called else "no confident call",
             })
-    return {"genotypes": genotypes, "qualities": qualities, "rows": rows}
+    return {"genotypes": genotypes, "qualities": qualities, "dropped": dropped, "rows": rows}
 
 
 def _space_free_alignment(bam_path: Path, link_dir: Path) -> Path:
@@ -663,6 +667,7 @@ def t1k_result(geno_tsv: Path) -> dict[str, Any]:
         "tool": "T1K (--preset hla-wgs)",
         "genotypes": parsed["genotypes"],
         "qualities": parsed["qualities"],
+        "dropped": parsed["dropped"],
         "rows": parsed["rows"],
         "output_tsv": str(geno_tsv),
     }

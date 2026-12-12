@@ -6,6 +6,8 @@ import re
 from typing import Any
 
 from .genomics import normalize_gt_unphased
+from .hla_traits import HLA_LOW_QUALITY, gene_display, hla_dropped, hla_slots, low_quality_alleles
+from .hla_traits import normalize_hla_allele as normalize_hla_allele  # re-exported for callers of lib.pgx
 from .ugt1a1 import counts_label, interpret_ugt1a1
 
 # CPIC 2019 consensus CYP2D6 allele activity values (PharmVar / CPIC)
@@ -189,45 +191,6 @@ CPIC_HLA_RISK_ALLELES: dict[str, tuple[str, str]] = {
 }
 
 HLA_PGX_GENES: tuple[str, ...] = ("HLA-A", "HLA-B")
-# T1K allele quality below this is flagged as low-confidence (T1K itself only drops quality <= 0).
-HLA_LOW_QUALITY = 5.0
-
-
-def normalize_hla_allele(allele: str | None) -> str | None:
-    """Normalize a typed HLA allele (e.g. 'B*57:01:01', 'HLA-B*57:01') to two-field 'HLA-B*57:01'."""
-    a = (allele or "").strip()
-    if not a or a == "." or "*" not in a:
-        return None
-    gene, _, fields = a.partition("*")
-    gene = gene if gene.startswith("HLA-") else f"HLA-{gene}"
-    parts = [p for p in re.split(r"[:]", fields) if p]
-    if len(parts) < 2:
-        return None
-    # Strip expression suffixes (N, L, S, Q...) from the second field for risk-allele matching
-    second = re.sub(r"[A-Z]+$", "", parts[1])
-    if not second:
-        return None  # e.g. 'A*02:N': no protein field left to match on
-    return f"{gene}*{parts[0]}:{second}"
-
-
-def hla_slots(hla: dict[str, Any], gene: str) -> list[tuple[list[str], float | None]]:
-    """Return one (candidates, quality) pair per called T1K allele of a gene.
-
-    A slot holds one normalized two-field allele, or several when T1K could not separate
-    tied candidates. Quality is None for results saved before qualities were recorded.
-    """
-    genotypes: dict[str, list[str]] = hla.get("genotypes") or {}
-    gene_q = (hla.get("qualities") or {}).get(gene) or []
-    slots: list[tuple[list[str], float | None]] = []
-    for i, raw in enumerate(genotypes.get(gene) or []):  # a gene saved as null has no calls
-        cands: list[str] = []
-        for c in str(raw).split(","):
-            n = normalize_hla_allele(c)
-            if n and n not in cands:
-                cands.append(n)
-        if cands:
-            slots.append((cands, gene_q[i] if i < len(gene_q) else None))
-    return slots
 
 
 def interpret_hla_typing(hla: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -237,6 +200,7 @@ def interpret_hla_typing(hla: dict[str, Any] | None) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     for gene in HLA_PGX_GENES:
         slots = hla_slots(hla, gene)
+        dropped = hla_dropped(hla, gene)
         gene_drugs = ", ".join(sorted({d for k, (d, _) in CPIC_HLA_RISK_ALLELES.items() if k.startswith(gene + "*")}))
         if not slots:
             entries.append({
@@ -249,19 +213,8 @@ def interpret_hla_typing(hla: dict[str, Any] | None) -> list[dict[str, Any]]:
                 "source": "BAM_T1K",
             })
             continue
-        if len(slots) == 1:
-            slots = slots * 2  # homozygous (T1K reports one distinct allele)
-
-        def _label(cands: list[str], q: float | None) -> str:
-            text = cands[0].removeprefix("HLA-")
-            if len(cands) > 1:
-                text += " (tie: " + ", ".join(c.removeprefix("HLA-") for c in cands[1:]) + ")"
-            if q is not None and q < HLA_LOW_QUALITY:
-                text += "?"
-            return text
-
-        dip = "/".join(_label(c, q) for c, q in slots)
-        low_q = sorted({c[0].removeprefix("HLA-") for c, q in slots if q is not None and q < HLA_LOW_QUALITY})
+        dip = gene_display(slots, dropped)
+        low_q = low_quality_alleles(slots)
         low_note = (
             f" Low-confidence call for {', '.join(low_q)} (T1K quality < {HLA_LOW_QUALITY:g}): confirm with clinical HLA typing before prescribing the listed drugs."
             if low_q
@@ -270,7 +223,18 @@ def interpret_hla_typing(hla: dict[str, Any] | None) -> list[dict[str, Any]]:
         certain = sorted({c[0] for c, _ in slots if len(c) == 1 and c[0] in CPIC_HLA_RISK_ALLELES})
         possible = sorted({a for c, _ in slots if len(c) > 1 for a in c if a in CPIC_HLA_RISK_ALLELES} - set(certain))
         hits = certain + possible
-        if hits:
+        if dropped and not hits:
+            # The unknown second allele could be a risk allele
+            entries.append({
+                "gene": gene,
+                "diplotype": f"{dip} (BAM T1K)",
+                "phenotype": "Indeterminate (BAM T1K)",
+                "tier": "INCOMPLETE",
+                "drugs": gene_drugs,
+                "guidance": "T1K could not type the second allele of this gene confidently from the BAM; use clinical HLA typing before prescribing the listed drugs.",
+                "source": "BAM_T1K",
+            })
+        elif hits:
             labels = [h.removeprefix("HLA-") for h in certain] + [f"possible {h.removeprefix('HLA-')} (tied call)" for h in possible]
             entries.append({
                 "gene": gene,
