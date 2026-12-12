@@ -192,7 +192,7 @@ elif [[ -n "${ALIGN_FOUND}" ]]; then
     record_step 10 failed "Step 10 exited with an error; earlier BAM results, if any, were not updated"
   fi
 else
-  record_step 10 skipped "no alignment file (drive unplugged or none linked); earlier BAM results kept"
+  record_step 10 skipped "no alignment file linked in data/alignments/${LABEL}/; earlier BAM results kept"
   echo "[${LABEL}] No BAM/CRAM alignment file found in data/alignments/${LABEL}/ (skipping alignment-based blind-spot callers)."
 fi
 
