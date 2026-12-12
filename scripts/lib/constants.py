@@ -20,6 +20,18 @@ ACMG_SF_GENES: frozenset[str] = frozenset({
     "TSC2", "TTN", "TTR", "VHL", "WT1",
 })
 
+# ACMG SF v3.3 genes that are reported only when biallelic (the list's autosomal recessive genes). A single het
+# P/LP in one of them is a carrier result, not a secondary finding.
+ACMG_SF_BIALLELIC: frozenset[str] = frozenset({
+    "ATP7B", "BTD", "CASQ2", "CYP27A1", "GAA", "HFE", "MUTYH", "RPE65", "TRDN",
+})
+# HFE is reported only for p.C282Y homozygotes (rs1800562, GRCh38 6:26092913 G>A)
+ACMG_SF_HFE_C282Y: tuple[str, int, str, str] = ("6", 26092913, "G", "A")
+
+# Fewest genes a GenCC submissions file must yield before Step 4 trusts it. The real file yields thousands (about
+# 5,900 in Nov 2026); an HTML or error page yields none.
+GENCC_MIN_GENES = 1000
+
 PRIMARY_CHROMS: tuple[str, ...] = tuple(
     [str(i) for i in range(1, 23)] + ["X", "Y", "MT"]
 )

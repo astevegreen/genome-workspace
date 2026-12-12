@@ -137,6 +137,7 @@ def chain_repo(tmp_path_factory: pytest.TempPathFactory):
             mp.setattr(mod, "REFERENCE_DIR", root / "data" / "reference")
         mp.setattr(step5, "CachedAnnotationClient", lambda *a, **k: FakeApi())
         mp.setattr(step8, "CachedAnnotationClient", lambda *a, **k: FakeApi())
+        mp.setattr(step4, "GENCC_MIN_GENES", 1)  # the synthetic GenCC file names one gene
         for lbl in (MALE, FEMALE):
             with mp.context() as no_bcftools:  # Step 4 full scan: shutil is shared, so undo it for Step 13
                 no_bcftools.setattr(step4.shutil, "which", lambda _name: None)
