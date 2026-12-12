@@ -40,6 +40,7 @@ from lib.genomics import (
     gencc_file_problem,
     get_reference_metadata,
     load_gencc_moi,
+    load_gencode_cds,
     parse_info_str,
     parse_revstat_stars,
     resolve_gene_moi,
@@ -47,6 +48,7 @@ from lib.genomics import (
 
 REPO_ROOT = SCRIPT_DIR.parent
 REFERENCE_DIR = REPO_ROOT / "data" / "reference"
+GENCODE_CDS_BED_NAME = "gencode.v46.cds.nochr.bed.gz"  # same file Steps 5, 7 and 8 read
 
 _CATEGORY_PRIORITY = {"PLP": 3, "CONFLICTING_PLP": 2, "RISK_OR_DRUG": 1}
 
@@ -145,7 +147,8 @@ def load_clinvar_index(
     """
     Single-pass loader for ClinVar (and optional custom clinical VCF) that builds:
       1. clin_index: {(chrom, pos, ref, alt): clinical metadata}
-      2. gene_intervals: per-chrom P/LP (>=1*) gene bounds for CNV/SV overlap screening
+      2. gene_intervals: per-chrom span of each P/LP (>=1*) gene's ClinVar positions; main() widens it to the
+         GENCODE gene bounds (widen_to_gencode_gene_bounds) before CNV/SV overlap screening
       3. clinvar_plp_genes: sorted list of >=1* P/LP gene symbols (reused by Step 7)
     """
     print(f"[ClinVar] Single-pass indexing from {clinvar_vcf.name}...")
@@ -232,6 +235,62 @@ def load_clinvar_index(
         f"RISK_OR_DRUG={clin_counts['RISK_OR_DRUG']:,}; {len(plp_genes_set):,} P/LP >=1* genes)"
     )
     return clin_index, gene_intervals, sorted(plp_genes_set)
+
+
+def widen_to_gencode_gene_bounds(
+    gene_intervals: dict[str, list[tuple[int, int, str, int]]],
+    cds_bed_gz: Path,
+) -> dict[str, list[tuple[int, int, str, int]]]:
+    """Widen each P/LP gene's interval from its ClinVar span to its GENCODE gene bounds (audit S0308-7).
+
+    The ClinVar span runs only from a gene's first to its last >=1* P/LP position, so a CNV/SV elsewhere in the
+    gene was missed. GENCODE bounds here are the first to last CDS base of the gene on that chromosome (from the
+    CDS BED Steps 5, 7 and 8 already use), so they cover every coding exon and the introns between them. The new
+    interval is the union of those bounds and the ClinVar span, so it is never narrower than before (ClinVar
+    positions in a UTR or promoter stay covered). The gene list itself is unchanged: only genes that already have
+    a >=1* P/LP ClinVar entry are screened.
+
+    Fallback: a gene with no CDS row on that chromosome (e.g. a non-coding gene, or a symbol GENCODE names
+    differently) keeps its ClinVar span; a missing or unreadable CDS BED keeps every ClinVar span.
+    """
+    if not cds_bed_gz.exists():
+        print(f"[CNV/SV] WARNING: {cds_bed_gz.name} not found; CNV/SV overlap uses the ClinVar P/LP span per gene.")
+        return gene_intervals
+    try:
+        cds_by_chrom, _ = load_gencode_cds(cds_bed_gz)
+    except (OSError, EOFError, ValueError, UnicodeDecodeError) as exc:
+        print(f"[CNV/SV] WARNING: could not read {cds_bed_gz.name} ({exc}); CNV/SV overlap uses the ClinVar P/LP span per gene.")
+        return gene_intervals
+
+    gencode_bounds: dict[tuple[str, str], list[int]] = {}
+    for chrom, rows in cds_by_chrom.items():
+        for start0, end, gene in rows:
+            start1 = start0 + 1  # BED is 0-based half-open; ClinVar/VCF positions are 1-based inclusive
+            b = gencode_bounds.get((chrom, gene))
+            if b is None:
+                gencode_bounds[(chrom, gene)] = [start1, end]
+            else:
+                b[0] = min(b[0], start1)
+                b[1] = max(b[1], end)
+
+    widened: dict[str, list[tuple[int, int, str, int]]] = defaultdict(list)
+    n_gencode = n_fallback = 0
+    for chrom, rows in gene_intervals.items():
+        for start, end, gene, n_plp in rows:
+            b = gencode_bounds.get((chrom, gene))
+            if b is None:
+                n_fallback += 1
+                widened[chrom].append((start, end, gene, n_plp))
+            else:
+                n_gencode += 1
+                widened[chrom].append((min(start, b[0]), max(end, b[1]), gene, n_plp))
+    for chrom in widened:
+        widened[chrom].sort()
+    print(
+        f"[CNV/SV] Gene bounds: {n_gencode:,} P/LP genes use GENCODE CDS bounds; "
+        f"{n_fallback:,} without a CDS entry keep their ClinVar P/LP span."
+    )
+    return widened
 
 
 def _bcftools_record_count(vcf_path: Path) -> int | None:
@@ -437,7 +496,10 @@ def screen_cnv_sv(
     gene_intervals: dict[str, list[tuple[int, int, str, int]]],
     gencc_moi: dict[str, dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Screen non-REF Canvas CNVs and Manta SVs against ClinVar P/LP gene intervals."""
+    """Screen non-REF Canvas CNVs and Manta SVs against ClinVar P/LP gene intervals.
+
+    main() passes intervals already widened to GENCODE gene bounds (widen_to_gencode_gene_bounds).
+    """
     overlaps: list[dict[str, Any]] = []
 
     def find_overlapping_genes(chrom: str, start: int, end: int) -> list[tuple[str, int]]:
@@ -611,7 +673,9 @@ def main() -> None:
     hits, stats = screen_snp_indels(personal_vcf, clin_index, gencc_moi, targets_vcf=targets_vcf)
     buckets = stratify_hits(hits)
 
-    cnv_sv_overlaps = screen_cnv_sv(cnv_vcf, sv_vcf, gene_intervals, gencc_moi)
+    # Test CNV/SV overlap against each P/LP gene's GENCODE bounds, not only its span of ClinVar positions (S0308-7)
+    sv_gene_intervals = widen_to_gencode_gene_bounds(gene_intervals, REFERENCE_DIR / GENCODE_CDS_BED_NAME)
+    cnv_sv_overlaps = screen_cnv_sv(cnv_vcf, sv_vcf, sv_gene_intervals, gencc_moi)
 
     for name, rows in buckets.items():
         out_tsv = reports_dir / f"snp_indel_{name}.tsv"
