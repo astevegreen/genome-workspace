@@ -167,8 +167,9 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       - [x] CYP2C19 diplotypes sort as text (`*17/*2`); B27 in a tie isn't labelled "(tied call)"; Cyrius `none` in lower
         case isn't treated as no call. (xfail each) Recommend: star-number sort, tie label, case-insensitive match.
         Done (#44).
-      - Celiac: DQA1\*05 with DQB1\*02:02 (no \*02:01) reports half-DQ2; some labs count it as DQ2.5. Null (N) HLA
+      - [x] Celiac: DQA1\*05 with DQB1\*02:02 (no \*02:01) reports half-DQ2; some labs count it as DQ2.5. Null (N) HLA
         alleles match as their risk allele after suffix stripping. Owner decides both.
+        Done (F-11, PR #102 for celiac; #72 for null alleles).
     - **Pipeline behaviour (shell)**
       - [x] `run_annual_checkup.sh` stops at the first sample whose `run_sample.sh` exits 1 (including a Step 3 failure),
         so later samples and Steps 8, 13 and 12 never run. Recommend: run every sample, then 8, 13, 12, and exit 1 at
