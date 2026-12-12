@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import re
 from typing import Any
 
@@ -193,6 +194,10 @@ CPIC_HLA_RISK_ALLELES: dict[str, tuple[str, str]] = {
 HLA_PGX_GENES: tuple[str, ...] = ("HLA-A", "HLA-B")
 
 
+def _hla_gene_drugs(gene: str) -> str:
+    return ", ".join(sorted({d for k, (d, _) in CPIC_HLA_RISK_ALLELES.items() if k.startswith(gene + "*")}))
+
+
 def interpret_hla_typing(hla: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Map BAM-based HLA-A / HLA-B typing (T1K) to CPIC hypersensitivity risk entries."""
     if not hla or hla.get("status") != "OK":
@@ -201,7 +206,7 @@ def interpret_hla_typing(hla: dict[str, Any] | None) -> list[dict[str, Any]]:
     for gene in HLA_PGX_GENES:
         slots = hla_slots(hla, gene)
         dropped = hla_dropped(hla, gene)
-        gene_drugs = ", ".join(sorted({d for k, (d, _) in CPIC_HLA_RISK_ALLELES.items() if k.startswith(gene + "*")}))
+        gene_drugs = _hla_gene_drugs(gene)
         if not slots:
             entries.append({
                 "gene": gene,
@@ -425,6 +430,8 @@ def interpret_pgx_profile(
     sex: str = "",
     hla: dict[str, Any] | None = None,
     ugt1a1_ta: dict[str, Any] | None = None,
+    bam_run_date: str | None = None,
+    bam_medium_confidence: bool = False,
 ) -> list[dict[str, Any]]:
     """
     Map targeted PGx marker rows (from 07_deep_analysis.py) into structured CPIC
@@ -432,9 +439,16 @@ def interpret_pgx_profile(
 
     `sex` ('M'/'F') drives X-linked G6PD calls; `hla` is the Step 10 T1K payload;
     `ugt1a1_ta` is the Step 10 UGT1A1 promoter TA-repeat count (*28 / *36 / *37).
+    `bam_run_date` (ISO date; see bam_run_date_of) is the date of the BAM run those Step 10 results come from, and
+    `bam_medium_confidence` marks them as coming from a BAM run on an alignment file other than the current one.
+    Rows from those results carry both as "bam_run_date" / "bam_confidence"; the card prints them next to the row's
+    source. The diplotype text itself is left as it was, so the annual snapshot does not see a change.
     """
     by_rs = {str(r["rsid"]): r for r in marker_rows}
     results: list[dict[str, Any]] = []
+    bam_date = _clean_date(bam_run_date)
+    bam_when = _bam_provenance(bam_date, bam_medium_confidence)
+    bam_when_txt = f", {bam_when}" if bam_when else ""
 
     def _d(rsid: str) -> int | None:
         return _alt_dosage(by_rs.get(rsid))
@@ -757,7 +771,7 @@ def interpret_pgx_profile(
     if "counts" in ta and ta.get("status") != "OK":
         why = "too few spanning read pairs" if ta.get("status") == "LOW_DEPTH" else "not decisive"
         ta_note = (f" BAM TA-repeat count {why}: {counts_label(ta['counts']) or 'no spanning reads'} "
-                   f"over {ta.get('spanning_fragments', 0)} read pairs.")
+                   f"over {ta.get('spanning_fragments', 0)} read pairs{bam_when_txt}.")
     if ta.get("status") == "OK" and ta.get("alleles"):
         results.append(interpret_ugt1a1(d_ugt, ta))
     elif d_ugt is not None:
@@ -840,7 +854,7 @@ def interpret_pgx_profile(
         if cyrius_cyp2d6 and cyrius_cyp2d6.get("status") == "OK":
             raw_cn = cyrius_cyp2d6.get("total_cn_raw")
             cn_txt = f", Total_CN_raw={raw_cn}" if raw_cn is not None else ""
-            cyrius_note = f" (BAM Cyrius returned no-call{cn_txt}; confirm CNVs/hybrids clinically)"
+            cyrius_note = f" (BAM Cyrius returned no-call{cn_txt}{bam_when_txt}; confirm CNVs/hybrids clinically)"
         d_2d6 = _d("rs3892097")
         if d_2d6 is not None:
             if d_2d6 >= 1:
@@ -850,7 +864,7 @@ def interpret_pgx_profile(
                     "gene": "CYP2D6", "diplotype": dip_2d6, "phenotype": pheno_2d6,
                     "tier": "ACTIONABLE",
                     "drugs": "Codeine, tramadol, tamoxifen, TCAs (amitriptyline/nortriptyline), SSRIs (paroxetine/fluoxetine), ondansetron",
-                    "guidance": f"Carries non-functional *4 allele{cyrius_note or ' (avoid codeine/tramadol if PM; confirm full star-allele/CNV/hybrid status via BAM Cyrius/Aldy or clinical PGx)'}.",
+                    "guidance": f"Carries non-functional *4 allele{cyrius_note or ' (avoid codeine/tramadol if PM; confirm full star-allele/CNV/hybrid status via BAM Cyrius or clinical PGx)'}.",
                 })
             else:
                 results.append({
@@ -872,9 +886,105 @@ def interpret_pgx_profile(
     # 14. HLA-A / HLA-B drug hypersensitivity (BAM T1K typing)
     results.extend(interpret_hla_typing(hla))
 
-    tier_order = {"ACTIONABLE": 0, "MODERATE": 1, "PARTIAL": 2, "INCOMPLETE": 3, "NORMAL": 4}
-    results.sort(key=lambda r: (tier_order.get(r["tier"], 9), r["gene"]))
+    # Rows made from the Step 10 BAM results carry that run's date (and the medium-confidence label)
+    for r in results:
+        if r.get("source") in _BAM_SOURCE_LABELS:
+            if bam_date:
+                r["bam_run_date"] = bam_date
+            if bam_medium_confidence:
+                r["bam_confidence"] = "medium"
+
+    results.sort(key=_tier_key)
     return results
+
+
+_TIER_ORDER = {"ACTIONABLE": 0, "MODERATE": 1, "PARTIAL": 2, "INCOMPLETE": 3, "NORMAL": 4}
+
+
+def _tier_key(r: dict[str, Any]) -> tuple[int, str]:
+    return (_TIER_ORDER.get(r["tier"], 9), str(r["gene"]))
+
+
+# Card rows made from Step 10 BAM results, by their "source", with the name the card gives that source
+_BAM_SOURCE_LABELS: dict[str, str] = {
+    "BAM_CYRIUS": "BAM Cyrius",
+    "BAM_T1K": "BAM T1K",
+    "BAM_TA_REPEAT": "BAM TA-repeat count",
+}
+
+# The reason the card gives when the identity QC kept the BAM results out (the wording Steps 11 and 13 use)
+BAM_WITHHELD_IDENTITY_QC = "sample identity QC failed"
+
+
+def _text(value: Any) -> str:
+    """A cell as text; a blank, NaN or non-string value (a row read back from the card TSV) is ""."""
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _clean_date(value: Any) -> str | None:
+    """The ISO date in value, or None when it is missing or not a date."""
+    text = _text(value)[:10]
+    try:
+        return datetime.date.fromisoformat(text).isoformat()
+    except ValueError:
+        return None
+
+
+def bam_run_date_of(bam_payload: dict[str, Any] | None) -> str | None:
+    """Date of the BAM run whose results a Step 10 payload (bam_blind_spots.json) holds: bam_run_date, else run_date.
+
+    A payload from before bam_run_date existed was always written by a run that read the BAM, so its run_date is it.
+    """
+    p = bam_payload or {}
+    return _clean_date(p.get("bam_run_date")) or _clean_date(p.get("run_date"))
+
+
+def _bam_provenance(date: str | None, medium: bool) -> str:
+    """'from the <date> BAM run' and/or 'medium confidence', comma-joined; "" when neither applies."""
+    parts = ([f"from the {date} BAM run"] if date else []) + (["medium confidence"] if medium else [])
+    return ", ".join(parts)
+
+
+def _diplotype_cell(e: dict[str, Any]) -> str:
+    """The row's diplotype, with the BAM run date and confidence where the row names its BAM source."""
+    dip = str(e["diplotype"])
+    label = _BAM_SOURCE_LABELS.get(_text(e.get("source")))
+    extra = _bam_provenance(_clean_date(e.get("bam_run_date")), _text(e.get("bam_confidence")) == "medium")
+    if not label or not extra:
+        return dip
+    tag = f"({label})"
+    return f"{dip[:-1]}, {extra})" if dip.endswith(tag) else f"{dip} ({label}, {extra})"
+
+
+def _with_withheld(entries: list[dict[str, Any]], reason: str | None) -> list[dict[str, Any]]:
+    """Name the BAM results the identity QC kept out, so the card tells a withheld call from a missing one.
+
+    Done at render time only: the card TSV, the PharmCAT cross-check and the annual snapshot keep their rows as before.
+    """
+    why = _text(reason)
+    if not why:
+        return list(entries)
+    notes = {"CYP2D6": ("BAM_CYRIUS", "BAM Cyrius call"), "UGT1A1": ("BAM_TA_REPEAT", "BAM TA-repeat count")}
+    out: list[dict[str, Any]] = []
+    for e in entries:
+        src, what = notes.get(str(e.get("gene")), ("", ""))
+        if what and _text(e.get("source")) != src:
+            e = {**e, "guidance": f"{e['guidance']} {what} withheld: {why}."}
+        out.append(e)
+    have = {str(e.get("gene")) for e in out}
+    for gene in HLA_PGX_GENES:
+        if gene not in have:
+            out.append({
+                "gene": gene,
+                "diplotype": f"withheld: {why}",
+                "phenotype": "Indeterminate",
+                "tier": "INCOMPLETE",
+                "drugs": _hla_gene_drugs(gene),
+                "guidance": f"BAM T1K typing withheld: {why}; use clinical HLA typing before prescribing the listed drugs.",
+                "source": "BAM_WITHHELD",
+            })
+    out.sort(key=_tier_key)  # stable: rows already in card order keep it
+    return out
 
 
 def render_pgx_medication_card(
@@ -882,13 +992,19 @@ def render_pgx_medication_card(
     ref_meta: dict[str, str],
     pgx_entries: list[dict[str, Any]],
     pharmcat: dict[str, str] | None = None,
+    bam_withheld: str | None = None,
 ) -> str:
     """Render a concise, clinician-friendly CPIC Tier-1 Pharmacogenomics Medication Card.
 
     `pharmcat` maps each card gene to its Step 11 cross-check label (lib.pharmcat.card_pharmcat_labels). When given,
     the section 2 table gains a last "PharmCAT" column; a card gene missing from it shows "not called". Without it
     (Steps 7 and 10, or Step 11 with no cross-check) the card is rendered as before.
+
+    `bam_withheld` is the reason the Step 10 BAM results were kept off this card (e.g. BAM_WITHHELD_IDENTITY_QC);
+    the card then says "withheld: <reason>" for the CYP2D6 Cyrius call, the UGT1A1 TA-repeat count and HLA-A / HLA-B.
+    Rows carrying "bam_run_date" (see interpret_pgx_profile) say "from the <date> BAM run" next to their BAM source.
     """
+    pgx_entries = _with_withheld(pgx_entries, bam_withheld)
     actionable = [e for e in pgx_entries if e["tier"] == "ACTIONABLE"]
     moderate = [e for e in pgx_entries if e["tier"] == "MODERATE"]
 
@@ -908,7 +1024,7 @@ def render_pgx_medication_card(
         for e in actionable + moderate:
             badge = "ACTIONABLE" if e["tier"] == "ACTIONABLE" else "MODERATE"
             md.append(
-                f"- **[{badge}] `{e['gene']}` — {e['phenotype']} (`{e['diplotype']}`):** "
+                f"- **[{badge}] `{e['gene']}` — {e['phenotype']} (`{_diplotype_cell(e)}`):** "
                 f"*{e['drugs']}* — {e['guidance']}"
             )
     else:
@@ -930,7 +1046,7 @@ def render_pgx_medication_card(
     ])
     for e in pgx_entries:
         md.append(
-            f"| **{e['tier']}** | **{e['gene']}** | `{e['diplotype']}` | {e['phenotype']} | "
+            f"| **{e['tier']}** | **{e['gene']}** | `{_diplotype_cell(e)}` | {e['phenotype']} | "
             f"{e['drugs']} | {e['guidance']} |"
             + (f" {pharmcat.get(str(e['gene']), 'not called')} |" if pharmcat is not None else "")
         )
@@ -942,7 +1058,7 @@ def render_pgx_medication_card(
     cyp2d6_limitation = (
         "- ***CYP2D6* structural alleles (BAM-resolved via Cyrius):** Full star-allele diplotype, whole-gene deletions (`*5`), duplications, and *CYP2D7* hybrids were called directly from the 30x WGS BAM via Illumina `Cyrius` (research-grade; confirm clinically before changing prescriptions)."
         if cyp2d6_bam_resolved
-        else "- ***CYP2D6* structural alleles:** Standard VCFs detect `*4` (`rs3892097`) but cannot reliably call whole-gene deletions (`*5`), gene duplications (ultrarapid metabolizers), or *CYP2D7* hybrids. Uploading BAM/CRAM files unlocks `Cyrius`/`Aldy`."
+        else "- ***CYP2D6* structural alleles:** Standard VCFs detect `*4` (`rs3892097`) but cannot reliably call whole-gene deletions (`*5`), gene duplications (ultrarapid metabolizers), or *CYP2D7* hybrids. Uploading BAM/CRAM files unlocks `Cyrius`."
     )
 
     hla_typed = any(e.get("source") == "BAM_T1K" for e in pgx_entries)
