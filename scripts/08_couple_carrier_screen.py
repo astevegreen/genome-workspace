@@ -43,7 +43,7 @@ from lib.genomics import (
     load_gencode_cds,
     require_contig,
 )
-from lib.identity import GRCH38_X_PARS, identity_line, load_bam_results, load_identity_qc
+from lib.identity import GRCH38_X_PARS, identity_line, identity_title_prefix, load_bam_results, load_identity_qc
 from lib.report_md import md_cell
 from lib.versions import header_block
 
@@ -69,15 +69,10 @@ def couple_heading(
     """A couple report's title and header: one versions block, then one identity line per partner (label, reports
     dir). The title is prefixed when either partner's VCF sex check failed."""
     qcs = [(lbl, load_identity_qc(rep_dir)) for lbl, rep_dir in partners]
-    failed = any(_step7.vcf_sex_mismatch(qc) for _, qc in qcs)
-    prefix = _step7.IDENTITY_FAILED_PREFIX if failed else ""
-    header = header_block("", identity_line=None, versions=versions, run_date=run_date).rstrip("\n")
-    return [
-        f"# {prefix}{title}",
-        "",
-        header,
-        *(f"**Identity check ({lbl.title()}):** {identity_line(qc)}" for lbl, qc in qcs),
-    ]
+    prefix = next((p for p in (identity_title_prefix(qc) for _, qc in qcs) if p), "")
+    partner_lines = [f"**Identity check ({lbl.title()}):** {identity_line(qc)}" for lbl, qc in qcs]
+    header = header_block("", versions=versions, run_date=run_date, extra_lines=partner_lines).rstrip("\n")
+    return [f"# {prefix}{title}", "", *header.split("\n")]
 
 
 def check_sex_qc(norm_vcf: Path, expected_sex: str) -> dict[str, Any]:

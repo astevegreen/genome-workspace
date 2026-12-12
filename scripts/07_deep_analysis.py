@@ -49,7 +49,6 @@ from lib.identity import (
     GRCH38_X_PARS,
     bam_results_usable,
     bam_target_changed,
-    identity_line,
     load_bam_results,
     load_identity_qc,
 )
@@ -60,7 +59,8 @@ from lib.pgx import (
     render_pgx_medication_card,
 )
 from lib.report_md import md_cell
-from lib.versions import header_block
+from lib.identity import IDENTITY_FAILED_PREFIX as IDENTITY_FAILED_PREFIX  # re-exported for the tests
+from lib.versions import report_heading
 
 REPO_ROOT = SCRIPT_DIR.parent
 REFERENCE_DIR = REPO_ROOT / "data" / "reference"
@@ -71,24 +71,6 @@ REDUCED_SENSITIVITY_PCT = 95.0
 DIPLOID_MIN_PASS_DP = 10
 # A male's chrX outside the pseudoautosomal regions has one copy, so it reads at about half the diploid depth
 HEMIZYGOUS_MIN_PASS_DP = DIPLOID_MIN_PASS_DP // 2
-
-
-IDENTITY_FAILED_PREFIX = "IDENTITY CHECK FAILED - "
-
-
-def vcf_sex_mismatch(qc: dict[str, Any] | None) -> bool:
-    """True only when Step 3's VCF sex check failed; a BAM mismatch is handled by withholding BAM results."""
-    return ((qc or {}).get("sex_check") or {}).get("vcf", {}).get("status") == "MISMATCH"
-
-
-def report_heading(
-    title: str, label: str, reports_dir: Path, run_date: str | None, versions: dict[str, Any] | None = None
-) -> list[str]:
-    """A report's title (prefixed on a VCF sex mismatch) and the shared header block: run date, versions, identity."""
-    qc = load_identity_qc(reports_dir)
-    prefix = IDENTITY_FAILED_PREFIX if vcf_sex_mismatch(qc) else ""
-    header = header_block(label, identity_line=identity_line(qc), versions=versions, run_date=run_date)
-    return [f"# {prefix}{title}", "", header.rstrip("\n")]
 
 
 def coverage_min_pass_dp(chrom: str, exons: list[tuple[int, int]], sex: str) -> int:
@@ -554,7 +536,10 @@ def main() -> None:
         bam_run_date=bam_run_date_of(bam_payload),
         bam_medium_confidence=bool(bam_payload) and bam_target_changed(reports_dir),
     )
-    pgx_card_md = render_pgx_medication_card(args.sample, ref_meta, pgx_entries, bam_withheld=bam_withheld)
+    # identity_qc as loaded (None with no QC file), so Step 11's re-render of this card matches it
+    pgx_card_md = render_pgx_medication_card(
+        args.sample, ref_meta, pgx_entries, bam_withheld=bam_withheld, identity_qc=load_identity_qc(reports_dir)
+    )
     pgx_card_path = reports_dir / "pgx_medication_card.md"
     pgx_card_path.write_text(pgx_card_md, encoding="utf-8")
     pd.DataFrame(pgx_entries).to_csv(

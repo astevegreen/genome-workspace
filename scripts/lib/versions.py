@@ -23,6 +23,8 @@ from typing import Any, Callable
 
 NOT_FOUND = "not found"
 TIMEOUT_S = 5
+# A dotted version number with an optional pre-release tail; dates and times (dashes, colons) do not match
+VERSION_RE = re.compile(r"(?<![\w.])v?(\d+(?:\.\d+)+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?)")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_TOOLS_DIR = Path.home() / ".local" / "opt" / "wgs_tools"  # as Steps 10 and 11 and the setup scripts
@@ -54,7 +56,9 @@ def _safe(fn: Callable[[], Any], default: Any = NOT_FOUND) -> Any:
 
 
 def _run(cmd: list[str], cwd: Path | None = None) -> str:
-    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT_S, check=False)
+    # errors="replace": some tools print non-UTF-8 bytes in their banners, which must not hide the version
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=TIMEOUT_S, check=False)
     return (proc.stdout or proc.stderr or "").strip() if proc.returncode == 0 else ""
 
 
@@ -78,7 +82,8 @@ def _find_executable(name: str, bin_dir: Path) -> str | None:
 
 
 def tool_version(name: str, bin_dir: Path = DEFAULT_BIN_DIR) -> str:
-    """First informative line of `<tool> --version`, or 'not found'."""
+    """The first dotted version number in `<tool> --version` (e.g. "1.22.1", "2.0.0-a.5"); else its first informative
+    line; or 'not found'. Banners differ: ExpansionHunter prints a timestamped log line, PharmCAT its own name."""
     exe = _find_executable(name, bin_dir)
     if not exe:
         return NOT_FOUND
@@ -86,6 +91,9 @@ def tool_version(name: str, bin_dir: Path = DEFAULT_BIN_DIR) -> str:
     if name == "vep":
         m = re.search(r"ensembl-vep\s*:\s*(\S+)", out)
         return m.group(1) if m else NOT_FOUND
+    m = VERSION_RE.search(out)
+    if m:
+        return m.group(1)
     for line in out.splitlines():
         if line.strip():
             return re.sub(rf"^{re.escape(name)}\s+", "", line.strip(), flags=re.IGNORECASE)[:80]
@@ -192,12 +200,14 @@ def header_block(
     identity_line: str | None = None,
     versions: dict[str, Any] | None = None,
     run_date: str | None = None,
+    extra_lines: list[str] | None = None,
 ) -> str:
     """Markdown lines for the top of a report: run date, pipeline commit, tool and data versions, identity line.
 
     `label` is shown only when given. `identity_line` is Step 3's one-line result, filled in by the caller (W-24);
-    None leaves the identity line out. `versions` defaults to collect_versions(); pass a stored snapshot meta
-    "versions" dict to head a re-render with the versions of the run it shows.
+    None leaves the identity line out. `extra_lines` go last, as given (the couple reports' one identity line per
+    partner). `versions` defaults to collect_versions(); pass a stored snapshot meta "versions" dict to head a
+    re-render with the versions of the run it shows. Every line but the last ends in a markdown line break.
     """
     v = versions if versions is not None else collect_versions()
     tools = v.get("tools", {})
@@ -222,4 +232,18 @@ def header_block(
                  f"{len(pgs)} PGS score file(s)")
     if identity_line:
         lines.append(f"**Identity check:** {identity_line}")
-    return "\n".join(lines) + "\n"
+    lines.extend(extra_lines or [])
+    # Two trailing spaces are a markdown line break: without them a viewer runs the lines into one paragraph
+    return "  \n".join(lines) + "\n"
+
+
+def report_heading(
+    title: str, label: str, reports_dir: Path, run_date: str | None, versions: dict[str, Any] | None = None
+) -> list[str]:
+    """A one-sample report's opening lines: its title (prefixed when the VCF sex check failed) and header_block with
+    that sample's Step 3 identity line."""
+    from .identity import identity_line, identity_title_prefix, load_identity_qc
+
+    qc = load_identity_qc(reports_dir)
+    header = header_block(label, identity_line=identity_line(qc), versions=versions, run_date=run_date)
+    return [f"# {identity_title_prefix(qc)}{title}", "", header.rstrip("\n")]

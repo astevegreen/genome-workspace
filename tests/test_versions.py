@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT_DIR = Path(__file__).resolve().parent.parent / "scripts"
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
@@ -19,7 +21,7 @@ from lib.snapshot import build_snapshot, load_snapshot, write_snapshot
 def _fake_run(outputs: dict[str, str]):
     calls: list[list[str]] = []
 
-    def run(cmd, cwd=None, capture_output=True, text=True, timeout=None, check=False):
+    def run(cmd, cwd=None, capture_output=True, text=True, timeout=None, check=False, **kwargs):
         calls.append(list(cmd))
         assert timeout is not None  # every subprocess carries a timeout
         key = Path(cmd[0]).name if cmd[0] != "git" else "git " + cmd[1]
@@ -123,7 +125,10 @@ def test_header_block_sample_output():
          "hla_database": "IPD-IMGT/HLA 3.99.0", "pgs_files": {"PGS000999": "x"},
          "reference": {"clinvar_date": "2099-01-01", "gencc_date": "2099-01-02", "gencode_release": "v46"}}
     text = vm.header_block("sample_a", "sex and relatedness checks passed", versions=v, run_date="2099-02-03")
-    assert text.splitlines() == [
+    lines = text.splitlines()
+    # Every line but the last ends in a markdown line break, so a viewer keeps them on separate lines
+    assert all(line.endswith("  ") for line in lines[:-1]) and not lines[-1].endswith(" ")
+    assert [line.rstrip() for line in lines] == [
         "**Sample:** sample_a",
         "**Run date:** 2099-02-03 | **Pipeline commit:** abc1234",
         "**Tools:** bcftools 1.20 | samtools not found | plink2 PLINK v2.0 | VEP not found | PharmCAT not found | "
@@ -139,3 +144,19 @@ def test_versions_survive_snapshot_roundtrip(tmp_path):
     snap = build_snapshot("sample_a", "2099-01-01", meta, {}, [], [], [], [])
     write_snapshot(tmp_path / "2099-01-01.json", snap)
     assert load_snapshot(tmp_path / "2099-01-01.json")["meta"]["versions"]["pipeline_commit"] == "abc1234"
+
+
+@pytest.mark.parametrize("banner, expected", [
+    ("2001-02-03T04:05:06,[Starting ExpansionHunter v5.0.0]", "5.0.0"),
+    ("PharmCAT v3.4.0", "3.4.0"),
+    ("samtools 1.22.1\nUsing htslib 1.22.1", "1.22.1"),
+    ("tool 2.0.0-a.5 (build 7)", "2.0.0-a.5"),
+    ("no number here", "no number here"),
+])
+def test_tool_version_takes_the_version_number(tmp_path, monkeypatch, banner, expected):
+    exe = tmp_path / "faketool"
+    exe.write_text("")
+    exe.chmod(0o755)
+    monkeypatch.setattr(vm.shutil, "which", lambda name: None)
+    monkeypatch.setattr(vm.subprocess, "run", _fake_run({"faketool": banner}))
+    assert vm.tool_version("faketool", tmp_path) == expected

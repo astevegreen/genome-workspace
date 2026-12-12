@@ -1285,7 +1285,7 @@ def refresh_pgx_card_with_bam(
     )
     pd.DataFrame(pgx_entries).to_csv(rep_dir / "pgx_medication_card.tsv", sep="\t", index=False)
     ref_meta = get_reference_metadata(REPO_ROOT / "data" / "reference")
-    card_md = render_pgx_medication_card(sample_label, ref_meta, pgx_entries)
+    card_md = render_pgx_medication_card(sample_label, ref_meta, pgx_entries, identity_qc=load_identity_qc(rep_dir))
     (rep_dir / "pgx_medication_card.md").write_text(card_md, encoding="utf-8")
     print(f"[{sample_label}] Updated PGx Medication Card with BAM calls (Cyrius {cyrius_res.get('status')}, "
           f"T1K {hla_res.get('status')}, UGT1A1 TA repeat {(ugt_res or {}).get('status')}).")

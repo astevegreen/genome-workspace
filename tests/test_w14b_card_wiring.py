@@ -194,9 +194,8 @@ def test_step11_refresh_keeps_the_step7_labels(s7: Path, qc: dict[str, Any] | No
     original = _run_step7(s7)
     withheld = not step11.bam_results_usable(s7)
     assert step11.refresh_card(LABEL, s7, None, bam_withheld=withheld)
-    # Step 11 adds the W-24c header's identity line from the QC file, which this Step 7 render was not given
-    refreshed = (s7 / "pgx_medication_card.md").read_text(encoding="utf-8")
-    assert "\n".join(ln for ln in refreshed.split("\n") if not ln.startswith("**Identity check:**")) == original
+    # Step 7 and Step 11 both pass the identity QC as loaded, so the re-render matches byte for byte
+    assert (s7 / "pgx_medication_card.md").read_text(encoding="utf-8") == original
 
     # With the PharmCAT column the labels stay, in the same cells
     assert step11.refresh_card(LABEL, s7, [{"gene": "CYP2C19", "status": "AGREE"}], bam_withheld=withheld)
