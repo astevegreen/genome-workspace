@@ -73,7 +73,12 @@ REPEAT_THRESHOLDS: dict[str, dict[str, Any]] = {
     "CNBP": {"condition": "Myotonic Dystrophy Type 2 (DM2)", "moi": "AD", "normal_max": 26, "intermediate_max": 74, "pathogenic_min": 75},
     "CSTB": {"condition": "Unverricht-Lundborg Disease (EPM1)", "moi": "AR", "normal_max": 3, "intermediate_max": 29, "pathogenic_min": 30},
     "JPH3": {"condition": "Huntington Disease-Like 2 (HDL2)", "moi": "AD", "normal_max": 28, "intermediate_max": 39, "pathogenic_min": 40},
-    "PABPN1": {"condition": "Oculopharyngeal Muscular Dystrophy (OPMD)", "moi": "AD/AR", "normal_max": 10, "intermediate_max": 10, "pathogenic_min": 11},
+    # PABPN1 is in ExpansionHunter's units, not GCN codons. The GRCh38 catalog's LocusStructure is (GCG)* and its
+    # ReferenceRegion spans only the pure GCG run: 6 units on the reference allele ATG (GCG)6 (GCA)3 GCG, which is
+    # (GCN)10. The published cutoffs are in GCN, so each moves down by 4: normal (GCN)10 -> GCG 6, pathogenic from
+    # (GCN)11 -> GCG 7; no intermediate band. GCA codons are never counted, so an expansion that adds or interrupts
+    # with GCA is not seen. Owner decision D-24: same cutoff, in ExpansionHunter's units.
+    "PABPN1": {"condition": "Oculopharyngeal Muscular Dystrophy (OPMD) (note: GCG units as ExpansionHunter counts them, reference 6 GCG = 10 GCN; GCA interruptions not counted)", "moi": "AD/AR", "normal_max": 6, "intermediate_max": 6, "pathogenic_min": 7},
     "PHOX2B": {"condition": "Congenital Central Hypoventilation Syndrome", "moi": "AD", "normal_max": 20, "intermediate_max": 23, "pathogenic_min": 24},
     "PPP2R2B": {"condition": "Spinocerebellar Ataxia Type 12 (SCA12)", "moi": "AD", "normal_max": 32, "intermediate_max": 42, "pathogenic_min": 43},
     "TBP": {"condition": "Spinocerebellar Ataxia Type 17 (SCA17)", "moi": "AD", "normal_max": 40, "intermediate_max": 42, "pathogenic_min": 43},
