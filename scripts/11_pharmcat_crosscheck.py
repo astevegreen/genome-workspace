@@ -30,7 +30,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from lib.genomics import read_sample_sex
-from lib.identity import bam_results_usable, load_bam_results
+from lib.identity import bam_results_usable, load_bam_results, load_identity_qc
 from lib.pgx import BAM_WITHHELD_IDENTITY_QC, render_pgx_medication_card
 from lib.pharmcat import (
     REF_BLOCK_MIN_DP,
@@ -87,7 +87,9 @@ def refresh_card(label: str, rep_dir: Path, rows: list[dict] | None, bam_withhel
     The inputs are the ones that render used: the entries in pgx_medication_card.tsv, which Steps 7 and 10 write
     from the same list in the same run (with each BAM-derived row's BAM run date and confidence), and the run date
     from the card's own "Generated" line. With rows=None the card goes back to its render without the column.
-    `bam_withheld` (the identity QC kept the BAM results out) names them withheld, as Step 7 does. Returns False,
+    `bam_withheld` (the identity QC kept the BAM results out) names them withheld, as Step 7 does. The header's
+    identity line comes from sample_identity_qc.json; with no such file the line is left out, as on a card rendered without
+    it, so the re-render still matches Step 7's card apart from the column. Returns False,
     leaving the card alone, when either input is missing; the TSV is never rewritten.
     """
     card_md, card_tsv = rep_dir / "pgx_medication_card.md", rep_dir / "pgx_medication_card.tsv"
@@ -105,7 +107,8 @@ def refresh_card(label: str, rep_dir: Path, rows: list[dict] | None, bam_withhel
     labels = card_pharmcat_labels(rows) if rows is not None else None
     withheld = BAM_WITHHELD_IDENTITY_QC if bam_withheld else None
     card_md.write_text(
-        render_pgx_medication_card(label, {"run_date": m.group(1)}, entries, pharmcat=labels, bam_withheld=withheld),
+        render_pgx_medication_card(label, {"run_date": m.group(1)}, entries, pharmcat=labels, bam_withheld=withheld,
+                                   identity_qc=load_identity_qc(rep_dir)),
         encoding="utf-8",
     )
     return True
@@ -201,7 +204,8 @@ def main() -> None:
         **stats,
     }
     pd.DataFrame(rows).to_csv(rep_dir / "pharmcat_crosscheck.tsv", sep="\t", index=False)
-    (rep_dir / "pharmcat_crosscheck.md").write_text(render_crosscheck_report(label, rows, meta), encoding="utf-8")
+    (rep_dir / "pharmcat_crosscheck.md").write_text(render_crosscheck_report(
+        label, rows, meta, identity_qc=load_identity_qc(rep_dir) or {}), encoding="utf-8")
 
     keep = rep_dir / "pharmcat"
     if keep.exists():

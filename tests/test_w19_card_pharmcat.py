@@ -38,6 +38,11 @@ RSIDS = (
 PC_HEADER = "Gene\tSource Diplotype\tPhenotype\tActivity Score\tMissing positions\n"
 
 
+def _body(md: str) -> str:
+    """The card from its "Generated" line on, below the W-24c header (which names the PharmCAT version)."""
+    return md[md.index("**Generated:**"):]
+
+
 def _entries() -> list[dict[str, Any]]:
     """A realistic card: every marker reference, plus Cyrius CYP2D6, T1K HLA and an undecided UGT1A1 TA count."""
     markers = [{"rsid": rs, "status": "REF_CONFIRMED", "gt": "0/0 (REF)", "ab": None, "dp": 30} for rs in RSIDS]
@@ -102,7 +107,8 @@ def test_every_card_status_maps_to_one_of_three_labels() -> None:
 def test_render_without_labels_is_unchanged_and_with_labels_adds_last_column() -> None:
     entries = _entries()
     plain = render_pgx_medication_card(LABEL, {"run_date": RUN_DATE}, entries)
-    assert "PharmCAT" not in plain and f"{HEADER}\n|---|---|---|---|---|---|\n" in plain
+    # the W-24c header names the PharmCAT version; the body below it must not mention PharmCAT
+    assert "PharmCAT" not in _body(plain) and f"{HEADER}\n|---|---|---|---|---|---|\n" in plain
     flagged = render_pgx_medication_card(LABEL, {"run_date": RUN_DATE}, entries, pharmcat={"CYP2C19": "agrees"})
     assert f"{HEADER} PharmCAT |\n|---|---|---|---|---|---|---|\n" in flagged
     cells = _table_rows(flagged)
@@ -243,7 +249,7 @@ def test_step11_skipped_leaves_the_card_without_the_column(run11, monkeypatch, c
     assert _main(monkeypatch) == 0
     assert "PharmCAT not installed" in capsys.readouterr().out
     md = (run11["rep"] / "pgx_medication_card.md").read_text(encoding="utf-8")
-    assert md == run11["md"] and "PharmCAT" not in md
+    assert md == run11["md"] and "PharmCAT" not in _body(md)
 
 
 def test_step11_failure_takes_an_earlier_column_off_the_card(run11, monkeypatch) -> None:

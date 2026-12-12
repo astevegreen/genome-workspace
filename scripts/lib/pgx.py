@@ -10,7 +10,9 @@ from .cyp2d6_cpic import CYP2D6_ALLELE_AV, CYP2D6_AV_LABEL
 from .genomics import normalize_gt_unphased
 from .hla_traits import HLA_LOW_QUALITY, gene_display, hla_dropped, hla_slots, low_quality_alleles
 from .hla_traits import normalize_hla_allele as normalize_hla_allele  # re-exported for callers of lib.pgx
+from .identity import identity_line
 from .ugt1a1 import counts_label, interpret_ugt1a1
+from .versions import header_block
 
 # CYP2D6 allele activity values: CPIC allele functionality table, vendored with its retrieval date
 _CYP2D6_ALLELE_AV = CYP2D6_ALLELE_AV
@@ -999,12 +1001,32 @@ def _with_withheld(entries: list[dict[str, Any]], reason: str | None) -> list[di
     return out
 
 
+IDENTITY_FAILED_PREFIX = "IDENTITY CHECK FAILED - "
+
+
+def identity_title_prefix(qc: dict[str, Any] | None) -> str:
+    """The report-title prefix for a failed identity check: only when Step 3's VCF sex check is MISMATCH (W-24)."""
+    vcf = ((qc or {}).get("sex_check") or {}).get("vcf") or {}
+    return IDENTITY_FAILED_PREFIX if vcf.get("status") == "MISMATCH" else ""
+
+
+def report_header(
+    label: str, identity_qc: dict[str, Any] | None, run_date: str | None, versions: dict[str, Any] | None
+) -> str:
+    """header_block for the card and Step 11: the identity line only when the caller passed identity_qc
+    (an empty dict reads "not run"; None, from a caller that did not load it, leaves the line out)."""
+    line = identity_line(identity_qc) if identity_qc is not None else None
+    return header_block(label, identity_line=line, versions=versions, run_date=run_date or None)
+
+
 def render_pgx_medication_card(
     sample_label: str,
     ref_meta: dict[str, str],
     pgx_entries: list[dict[str, Any]],
     pharmcat: dict[str, str] | None = None,
     bam_withheld: str | None = None,
+    identity_qc: dict[str, Any] | None = None,
+    versions: dict[str, Any] | None = None,
 ) -> str:
     """Render a concise, clinician-friendly CPIC Tier-1 Pharmacogenomics Medication Card.
 
@@ -1015,14 +1037,20 @@ def render_pgx_medication_card(
     `bam_withheld` is the reason the Step 10 BAM results were kept off this card (e.g. BAM_WITHHELD_IDENTITY_QC);
     the card then says "withheld: <reason>" for the CYP2D6 Cyrius call, the UGT1A1 TA-repeat count and HLA-A / HLA-B.
     Rows carrying "bam_run_date" (see interpret_pgx_profile) say "from the <date> BAM run" next to their BAM source.
+
+    Under the title the card carries lib.versions.header_block (run date = the "Generated" date, versions, and the
+    identity line from `identity_qc`, Step 3's sample_identity_qc.json as lib.identity.load_identity_qc reads it; pass {}
+    when that file is missing). A VCF sex-check MISMATCH puts "IDENTITY CHECK FAILED - " in front of the title.
+    `versions` defaults to collect_versions().
     """
     pgx_entries = _with_withheld(pgx_entries, bam_withheld)
     actionable = [e for e in pgx_entries if e["tier"] == "ACTIONABLE"]
     moderate = [e for e in pgx_entries if e["tier"] == "MODERATE"]
 
     md = [
-        f"# Personal Pharmacogenomics (PGx) Medication Card — {sample_label.title()}",
+        f"# {identity_title_prefix(identity_qc)}Personal Pharmacogenomics (PGx) Medication Card — {sample_label.title()}",
         "",
+        report_header(sample_label, identity_qc, ref_meta.get("run_date"), versions),
         f"**Generated:** {ref_meta.get('run_date', '')} | **Reference Basis:** CPIC Tier-1 Guidelines (GRCh38 30x WGS)",
         "",
         "> **Clinical Notice:** Derived from research-grade 30x WGS VCF/gVCF data. Before changing any prescription or dose, "
