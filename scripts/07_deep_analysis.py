@@ -45,7 +45,7 @@ from lib.genomics import (
     record_effective_min_dp,
     record_is_pass,
 )
-from lib.identity import bam_results_usable, bam_target_changed, load_bam_results
+from lib.identity import GRCH38_X_PARS, bam_results_usable, bam_target_changed, load_bam_results
 from lib.pgx import (
     BAM_WITHHELD_IDENTITY_QC,
     bam_run_date_of,
@@ -56,6 +56,23 @@ from lib.report_md import md_cell
 
 REPO_ROOT = SCRIPT_DIR.parent
 REFERENCE_DIR = REPO_ROOT / "data" / "reference"
+
+# Short-read sensitivity is reduced in a gene with fewer than this share of its CDS bases at the depth cutoff
+# (the report's low-coverage list). Step 8 marks a partner's gene "Cleared" only at or above it.
+REDUCED_SENSITIVITY_PCT = 95.0
+DIPLOID_MIN_PASS_DP = 10
+# A male's chrX outside the pseudoautosomal regions has one copy, so it reads at about half the diploid depth
+HEMIZYGOUS_MIN_PASS_DP = DIPLOID_MIN_PASS_DP // 2
+
+
+def coverage_min_pass_dp(chrom: str, exons: list[tuple[int, int]], sex: str) -> int:
+    """Depth cutoff for a gene's CDS coverage: 5x for a male's hemizygous chrX gene (no CDS base in a
+    pseudoautosomal region), else 10x. `exons` are 0-based half-open; `sex` is 'M', 'F' or '' (unknown,
+    judged as diploid). A gene with any CDS base in a PAR is judged as diploid."""
+    if sex != "M" or chrom not in ("X", "chrX"):
+        return DIPLOID_MIN_PASS_DP
+    in_par = any(s < b and e >= a for s, e in exons for a, b in GRCH38_X_PARS)
+    return DIPLOID_MIN_PASS_DP if in_par else HEMIZYGOUS_MIN_PASS_DP
 
 
 def load_clinvar_plp_genes(clinvar_vcf: Path) -> set[str]:
@@ -218,8 +235,10 @@ def run_gvcf_coverage_audit(
     gvcf_path: Path,
     cds_by_gene: dict[str, tuple[str, list[tuple[int, int]]]],
     sample_carrier_genes: set[str],
+    sex: str = "",
 ) -> list[dict[str, Any]]:
-    """Compute per-gene CDS coverage >=10x (PASS, conservative MinDP), >=1x, and 0x."""
+    """Compute per-gene CDS coverage >=10x (PASS, conservative MinDP), >=1x, and 0x. For a male (`sex`
+    'M'), a hemizygous chrX gene is judged at 5x instead (coverage_min_pass_dp)."""
     audit_genes: dict[str, str] = {}
     for g in sorted(ACMG_SF_GENES):
         audit_genes[g] = f"ACMG_SF_{ACMG_SF_VERSION}"
@@ -248,8 +267,9 @@ def run_gvcf_coverage_audit(
                 })
                 continue
             chrom, exons = entry
+            min_dp = coverage_min_pass_dp(chrom, exons, sex)
             try:
-                cov = compute_gene_gvcf_coverage(gvf, chrom, exons, min_pass_dp=10)
+                cov = compute_gene_gvcf_coverage(gvf, chrom, exons, min_pass_dp=min_dp)
             except ValueError:
                 # Contig absent from the gVCF header (e.g. no MT contig): every CDS base is a
                 # no-call, as in the marker lookup below
@@ -485,7 +505,8 @@ def main() -> None:
         reports_dir / "cnv_sv_exonic_clinical.tsv", sep="\t", index=False
     )
 
-    cov_rows = run_gvcf_coverage_audit(gvcf, cds_by_gene, sample_carrier_genes)
+    sex = read_sample_sex(REPO_ROOT / "config" / "samples.tsv", args.sample)
+    cov_rows = run_gvcf_coverage_audit(gvcf, cds_by_gene, sample_carrier_genes, sex=sex)
     cov_df = pd.DataFrame(cov_rows)
     cov_df.to_csv(reports_dir / "gvcf_coding_coverage_audit.tsv", sep="\t", index=False)
 
@@ -498,7 +519,6 @@ def main() -> None:
     # link's (Step 3 could not check the new file yet), and names them withheld when the identity QC failed.
     bam_payload = load_bam_results(reports_dir) or {}
     bam_withheld = None if bam_results_usable(reports_dir) else BAM_WITHHELD_IDENTITY_QC
-    sex = read_sample_sex(REPO_ROOT / "config" / "samples.tsv", args.sample)
     pgx_entries = interpret_pgx_profile(
         marker_rows,
         cyrius_cyp2d6=bam_payload.get("cyrius_cyp2d6"),
@@ -518,7 +538,7 @@ def main() -> None:
     drug_df, risk_df = summarize_risk_and_drug(risk_tsv)
 
     acmg_cov = cov_df[cov_df["panel"].str.contains("ACMG")]
-    low_cov = cov_df[cov_df["pct_ge_10x"] < 95.0]
+    low_cov = cov_df[cov_df["pct_ge_10x"] < REDUCED_SENSITIVITY_PCT]
     gene_body_note = (
         f" (down from {raw_cnv_sv_non_artifact} gene-body overlaps after restricting to CDS exons and filtering unconfirmed Manta mega-SVs >1 Mb lacking ≥50% reciprocal Canvas CNV support)"
         if raw_cnv_sv_non_artifact is not None

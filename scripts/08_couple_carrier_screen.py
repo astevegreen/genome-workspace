@@ -17,7 +17,9 @@ Compares two normalized 30x WGS datasets for potential offspring & personal heal
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import math
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -46,6 +48,18 @@ from lib.report_md import md_cell
 
 REPO_ROOT = SCRIPT_DIR.parent
 REFERENCE_DIR = REPO_ROOT / "data" / "reference"
+
+
+def _load_step7():
+    # Step 8 judges a partner's gene coverage with Step 7's cutoffs, so the two steps cannot drift apart
+    spec = importlib.util.spec_from_file_location("deep_analysis_step07", SCRIPT_DIR / "07_deep_analysis.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_step7 = _load_step7()
 
 
 def check_sex_qc(norm_vcf: Path, expected_sex: str) -> dict[str, Any]:
@@ -397,6 +411,19 @@ def unassessed_sections(
     return out + list(extra or [])
 
 
+def _cleared_or_low_coverage(row: dict[str, Any]) -> str:
+    """Status of a checked partner gene with no rare coding variant or exonic SV: "Cleared" only when the
+    partner has PASS coverage at the depth cutoff (10x; 5x for a male's hemizygous chrX gene) on at least
+    Step 7's reduced-sensitivity share of the gene's coding bases."""
+    pct = float(row["partner_pct_ge_10x"])
+    if pct >= _step7.REDUCED_SENSITIVITY_PCT:
+        return "**Cleared** (0 rare coding, 0 exonic SVs)"
+    # Rounded down, so a gene just under the cutoff never reads as 95.0%
+    shown = math.floor(round(pct * 10, 6)) / 10
+    min_dp = int(row.get("partner_min_pass_dp") or _step7.DIPLOID_MIN_PASS_DP)
+    return f"**Not cleared: low coverage** ({shown:.1f}% of coding bases at >= {min_dp}x)"
+
+
 def _n_variants(n: int) -> str:
     return f"{n} variant{'' if n == 1 else 's'}"
 
@@ -588,7 +615,7 @@ def render_plain_language_summary(
                 status_txt = (f"**Not fully checked:** {n_rv} rare coding, {n_sv} exonic SV(s); "
                               f"{_n_variants(n_na)} not assessed (VEP unavailable)")
             elif n_rv == 0 and n_sv == 0:
-                status_txt = "**Cleared** (0 rare coding, 0 exonic SVs)"
+                status_txt = _cleared_or_low_coverage(r)
             else:
                 status_txt = f"**Review:** {n_rv} rare coding, {n_sv} exonic SV(s)"
             md.append(
@@ -905,8 +932,9 @@ def main() -> None:
                     # A contig missing from the partner's gVCF or VCF header used to stop the whole step
                     # with a pysam ValueError; the gene now gets a "Not checked" row instead
                     vep_not_assessed: list[str] = []
+                    min_dp = _step7.coverage_min_pass_dp(chrom, exons, "M" if partner_lbl == male_lbl else "F")
                     try:
-                        cov = compute_gene_gvcf_coverage(partner_gvf, chrom, exons, min_pass_dp=10)
+                        cov = compute_gene_gvcf_coverage(partner_gvf, chrom, exons, min_pass_dp=min_dp)
                         rare_vars = scan_partner_gene_for_rare_coding_variants(
                             partner_proc / "snp_indel.variants.norm.vcf.gz", gene, chrom, exons, api,
                             not_assessed=vep_not_assessed,
@@ -927,6 +955,7 @@ def main() -> None:
                         "carrier_evidence": f"{hit['evidence_tier']} ({hit['clnsig']})",
                         "partner_cds_bp": cov["cds_bp"],
                         "partner_pct_ge_10x": cov["pct_ge_10x"],
+                        "partner_min_pass_dp": min_dp,
                         "partner_rare_coding_count": len(rare_vars),
                         "partner_rare_coding_variants": rare_vars,
                         # Calls VEP could not annotate: not assessed, so the gene is not "cleared"
