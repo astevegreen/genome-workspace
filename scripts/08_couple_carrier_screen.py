@@ -33,11 +33,13 @@ if str(SCRIPT_DIR) not in sys.path:
 from lib.api_client import CachedAnnotationClient, format_af
 from lib.constants import ACMG_SF_GENES, ACMG_SF_VERSION, KNOWN_POLYMORPHIC_SV_GENES
 from lib.genomics import (
+    ContigNotInFileError,
     compute_gene_gvcf_coverage,
     derive_apoe_diplotype,
     get_reference_metadata,
     is_strong_conflicting,
     load_gencode_cds,
+    require_contig,
 )
 from lib.identity import load_bam_results
 
@@ -128,12 +130,15 @@ def scan_partner_gene_for_rare_coding_variants(
     api: CachedAnnotationClient,
     splice_pad: int = 10,
 ) -> list[dict[str, Any]]:
-    """Extract all coding/splice variants in partner for `gene` and annotate via cached VEP + gnomAD."""
+    """Extract all coding/splice variants in partner for `gene` and annotate via cached VEP + gnomAD.
+    Raises ContigNotInFileError, before any annotation query, when `chrom` is not in the VCF header."""
     candidates: list[dict[str, Any]] = []
     vep_inputs: list[tuple[str, str, str, int, str, str]] = []
     seen_vid: set[str] = set()
 
     with pysam.VariantFile(str(partner_norm_vcf)) as vf:
+        if exons:
+            require_contig(vf, chrom)
         for ex_s, ex_e in exons:
             fetch_s = max(0, ex_s - splice_pad)
             fetch_e = ex_e + splice_pad
@@ -258,6 +263,28 @@ def _repeat_no_calls(eh: dict[str, Any]) -> str:
     """'; no call (not assessed): HTT, ...' for loci ExpansionHunter could not genotype, else ''."""
     loci = [r["locus"] for r in eh.get("no_call") or []]
     return f"; no call (not assessed): {', '.join(loci)}" if loci else ""
+
+
+def _not_checked_rescue_row(
+    carrier_lbl: str, partner_lbl: str, hit: dict[str, Any], reason: str
+) -> dict[str, Any]:
+    """Partner-check row for a carrier gene that could not be checked in the partner; `reason` is shown
+    in brackets after "Not checked", and the set `not_checked` field withholds the summary headline."""
+    return {
+        "carrier_partner": carrier_lbl,
+        "checked_partner": partner_lbl,
+        "gene": hit["gene"],
+        "moi": hit["moi"],
+        "carrier_variant": hit["variant_id"],
+        "carrier_rsid": hit["rsid"],
+        "carrier_evidence": f"{hit['evidence_tier']} ({hit['clnsig']})",
+        "partner_cds_bp": None,
+        "partner_pct_ge_10x": None,
+        "partner_rare_coding_count": None,
+        "partner_rare_coding_variants": [],
+        "partner_exonic_sv_count": None,
+        "not_checked": reason,
+    }
 
 
 NOT_ASSESSED_HEADLINE = "Some sections could not be fully assessed (listed below), so no overall statement is made."
@@ -726,29 +753,25 @@ def main() -> None:
                     checked_gene_partner.add((gene, partner_lbl))
                     cds_entry = cds_by_gene.get(gene)
                     if not cds_entry:
-                        partner_rescue_rows.append({
-                            "carrier_partner": carrier_lbl,
-                            "checked_partner": partner_lbl,
-                            "gene": gene,
-                            "moi": hit["moi"],
-                            "carrier_variant": hit["variant_id"],
-                            "carrier_rsid": hit["rsid"],
-                            "carrier_evidence": f"{hit['evidence_tier']} ({hit['clnsig']})",
-                            "partner_cds_bp": None,
-                            "partner_pct_ge_10x": None,
-                            "partner_rare_coding_count": None,
-                            "partner_rare_coding_variants": [],
-                            "partner_exonic_sv_count": None,
-                            "not_checked": "no GENCODE CDS entry",
-                        })
+                        partner_rescue_rows.append(
+                            _not_checked_rescue_row(carrier_lbl, partner_lbl, hit, "no GENCODE CDS entry")
+                        )
                         continue
                     chrom, exons = cds_entry
                     partner_proc = male_proc if partner_lbl == male_lbl else fem_proc
                     partner_gvf = male_gvf if partner_lbl == male_lbl else fem_gvf
-                    cov = compute_gene_gvcf_coverage(partner_gvf, chrom, exons, min_pass_dp=10)
-                    rare_vars = scan_partner_gene_for_rare_coding_variants(
-                        partner_proc / "snp_indel.variants.norm.vcf.gz", gene, chrom, exons, api
-                    )
+                    # A contig missing from the partner's gVCF or VCF header used to stop the whole step
+                    # with a pysam ValueError; the gene now gets a "Not checked" row instead
+                    try:
+                        cov = compute_gene_gvcf_coverage(partner_gvf, chrom, exons, min_pass_dp=10)
+                        rare_vars = scan_partner_gene_for_rare_coding_variants(
+                            partner_proc / "snp_indel.variants.norm.vcf.gz", gene, chrom, exons, api
+                        )
+                    except ContigNotInFileError:
+                        partner_rescue_rows.append(_not_checked_rescue_row(
+                            carrier_lbl, partner_lbl, hit, f"contig not in {partner_lbl.title()}'s file"
+                        ))
+                        continue
                     partner_svs = (male_sv_genes if partner_lbl == male_lbl else fem_sv_genes).get(gene, [])
                     partner_rescue_rows.append({
                         "carrier_partner": carrier_lbl,
