@@ -7,6 +7,8 @@ Step 11: PharmCAT cross-check of the medication card.
   3. Runs pharmcat_pipeline (installed by scripts/setup_pharmcat.sh).
   4. Compares PharmCAT gene by gene with pgx_medication_card.tsv and writes
      results/reports/<label>/pharmcat_crosscheck.{md,tsv}, with PharmCAT's own reports in pharmcat/.
+  5. Re-renders pgx_medication_card.md from the card TSV with a "PharmCAT" column in the section 2 table
+     (the TSV is left as it is). If PharmCAT fails, the card is re-rendered without the column.
 Skips cleanly when PharmCAT is not installed or Step 7 has not written the card yet.
 """
 
@@ -15,6 +17,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,9 +31,11 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from lib.genomics import read_sample_sex
 from lib.identity import bam_results_usable, load_bam_results
+from lib.pgx import render_pgx_medication_card
 from lib.pharmcat import (
     REF_BLOCK_MIN_DP,
     build_outside_calls,
+    card_pharmcat_labels,
     compare_card_with_pharmcat,
     describe_input_at,
     parse_calls_only_tsv,
@@ -69,6 +74,37 @@ def set_aside_previous(rep_dir: Path) -> list[Path]:
         if aside.exists():
             stale.append(aside)
     return stale
+
+
+# Columns of pgx_medication_card.tsv that render_pgx_medication_card reads (it also reads "source" when present)
+CARD_RENDER_COLUMNS = ("tier", "gene", "diplotype", "phenotype", "drugs", "guidance")
+_GENERATED = re.compile(r"^\*\*Generated:\*\* (.*?) \| \*\*Reference Basis:", re.MULTILINE)
+
+
+def refresh_card(label: str, rep_dir: Path, rows: list[dict] | None) -> bool:
+    """Re-render pgx_medication_card.md as Step 7 (or Step 10) last wrote it, plus the PharmCAT column.
+
+    The inputs are the ones that render used: the entries in pgx_medication_card.tsv, which Steps 7 and 10 write
+    from the same list in the same run, and the run date from the card's own "Generated" line. With rows=None
+    the card goes back to its render without the column. Returns False, leaving the card alone, when either
+    input is missing; the TSV is never rewritten.
+    """
+    card_md, card_tsv = rep_dir / "pgx_medication_card.md", rep_dir / "pgx_medication_card.tsv"
+    if not card_md.exists() or not card_tsv.exists():
+        print(f"[{label}] Medication card not updated: pgx_medication_card.md or .tsv is missing (run Step 7).")
+        return False
+    m = _GENERATED.search(card_md.read_text(encoding="utf-8"))
+    df = pd.read_csv(card_tsv, sep="\t", dtype=str, keep_default_na=False)
+    missing = [c for c in CARD_RENDER_COLUMNS if c not in df.columns]
+    if m is None or missing:
+        why = f"card TSV lacks {', '.join(missing)}" if missing else "card has no Generated line"
+        print(f"[{label}] Medication card not updated: {why} (re-run Step 7).")
+        return False
+    entries = df.to_dict("records")
+    labels = card_pharmcat_labels(rows) if rows is not None else None
+    card_md.write_text(render_pgx_medication_card(label, {"run_date": m.group(1)}, entries, pharmcat=labels),
+                       encoding="utf-8")
+    return True
 
 
 def remove_path(path: Path) -> None:
@@ -134,6 +170,8 @@ def main() -> None:
         lines = [ln for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if "bcf_hdr_check_sanity" not in ln]
         tail = "\n".join(lines)[-2500:].strip() or f"exit {proc.returncode}"
         print(f"[{label}] PharmCAT failed:\n{tail}", file=sys.stderr)
+        # the earlier cross-check is set aside now, so the card must not point at it
+        refresh_card(label, rep_dir, None)
         sys.exit(1)
 
     version = ""
@@ -170,6 +208,8 @@ def main() -> None:
             shutil.copy2(f, keep / f.name)
     for p in stale:
         remove_path(p)
+    if refresh_card(label, rep_dir, rows):
+        print(f"[{label}] Medication card updated with the PharmCAT column.")
     disagree = sum(1 for r in rows if r["status"] == "DISAGREE")
     print(f"[{label}] PharmCAT cross-check written to {rep_dir / 'pharmcat_crosscheck.md'} ({disagree} disagreement(s)).")
 

@@ -470,6 +470,27 @@ STATUS_TEXT = {
     "AGREE": "Agree",
 }
 
+# The medication card's "PharmCAT" column (Step 11 re-renders the card with it), one of three labels per status.
+# DIPLOTYPE_DIFFERS: same phenotype but other star alleles than the card shows, so the reader is sent to the
+#   cross-check rather than told the two agree.
+# CARD_INCOMPLETE: the card made no full call to compare (usually its row is PARTIAL / INCOMPLETE), so there is
+#   no verdict either way, even when PharmCAT made a call.
+# PHARMCAT_ONLY genes are not on the card and get no row.
+CARD_AGREES, CARD_DISAGREES, CARD_NOT_CALLED = "agrees", "disagrees: see cross-check", "not called"
+CARD_PHARMCAT_LABEL = {
+    "AGREE": CARD_AGREES,
+    "DISAGREE": CARD_DISAGREES,
+    "DIPLOTYPE_DIFFERS": CARD_DISAGREES,
+    "CARD_INCOMPLETE": CARD_NOT_CALLED,
+    "PHARMCAT_NO_CALL": CARD_NOT_CALLED,
+    "CARD_ONLY": CARD_NOT_CALLED,
+}
+
+
+def card_pharmcat_labels(rows: list[dict[str, Any]]) -> dict[str, str]:
+    """{gene: card column label} for the cross-check rows of genes on the card."""
+    return {str(r["gene"]): CARD_PHARMCAT_LABEL[r["status"]] for r in rows if r["status"] in CARD_PHARMCAT_LABEL}
+
 
 def render_crosscheck_report(sample: str, rows: list[dict[str, Any]], meta: dict[str, Any]) -> str:
     counts = {s: sum(1 for r in rows if r["status"] == s) for s in STATUS_ORDER}
