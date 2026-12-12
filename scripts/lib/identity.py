@@ -324,6 +324,16 @@ def identity_line(qc: dict[str, Any] | None) -> str:
     return f"Sample identity QC: **{qc.get('status')}** — {qc.get('summary', '')}"
 
 
+IDENTITY_FAILED_PREFIX = "IDENTITY CHECK FAILED - "
+
+
+def identity_title_prefix(qc: dict[str, Any] | None) -> str:
+    """Every report's title prefix (W-24): only when the VCF sex check failed. A BAM mismatch is handled by
+    withholding the BAM results, so it does not flag the title."""
+    vcf = ((qc or {}).get("sex_check") or {}).get("vcf") or {}
+    return IDENTITY_FAILED_PREFIX if vcf.get("status") == "MISMATCH" else ""
+
+
 def _pct(x: float | None) -> str:
     return "—" if x is None else f"{100 * x:.1f}%"
 

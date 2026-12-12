@@ -67,7 +67,7 @@ STEP_HEADINGS = [pytest.param(step5, id="step5"), pytest.param(step7, id="step7"
 def test_header_sits_under_the_title(step: Any, tmp_path: Path) -> None:
     rep = _write_qc(tmp_path / "sample_a", _qc())
     lines = step.report_heading("Synthetic Report (Sample_A)", "sample_a", rep, "2001-02-03", versions=VERSIONS)
-    md = "\n".join(lines).splitlines()
+    md = [ln.rstrip() for ln in "\n".join(lines).splitlines()]  # without the markdown line-break spaces
     assert md[0] == "# Synthetic Report (Sample_A)"
     assert md[1] == ""
     assert md[2] == "**Sample:** sample_a"
@@ -103,9 +103,9 @@ def test_title_prefix_only_on_vcf_sex_mismatch(step: Any, qc: dict[str, Any], pr
     assert title == (f"# {PREFIX}Synthetic Report" if prefixed else "# Synthetic Report")
 
 
-def test_step7_and_step5_share_the_prefix_rule() -> None:
+def test_steps_share_the_prefix_rule() -> None:
     assert step5.IDENTITY_FAILED_PREFIX == step7.IDENTITY_FAILED_PREFIX == PREFIX
-    assert step8._step7.vcf_sex_mismatch(_qc(vcf_status="MISMATCH"))
+    assert step5.report_heading is step7.report_heading
 
 
 # ---------------------------------------------------------------- Step 8: two partners, one header
@@ -120,7 +120,10 @@ def _partners(tmp_path: Path, qc_a: dict[str, Any] | None, qc_b: dict[str, Any] 
 
 def test_couple_heading_has_one_header_and_both_identity_lines(tmp_path: Path) -> None:
     partners = _partners(tmp_path, _qc(), None)
-    lines = "\n".join(step8.couple_heading("Couple Report", partners, "2001-02-03", versions=VERSIONS)).splitlines()
+    heading = "\n".join(step8.couple_heading("Couple Report", partners, "2001-02-03", versions=VERSIONS))
+    lines = [ln.rstrip() for ln in heading.splitlines()]
+    # every header line but the last ends in a markdown line break, the partner identity lines included
+    assert all(ln.endswith("  ") for ln in heading.splitlines()[2:-1])
     assert lines[0] == "# Couple Report"
     assert lines[1] == ""
     assert lines[2] == "**Run date:** 2001-02-03 | **Pipeline commit:** abc1234"
@@ -211,7 +214,7 @@ def test_step8_main_rerender_writes_the_heading_into_both_reports(tmp_path: Path
         ("couple_carrier_screening_report.md", "Couple Reproductive Carrier Screening Report (Samplea + Sampleb)"),
         ("plain_language_summary.md", "Genetic Carrier Screening & Genome Comparison Summary (Samplea & Sampleb)"),
     ]:
-        lines = (out / name).read_text(encoding="utf-8").splitlines()
+        lines = [ln.rstrip() for ln in (out / name).read_text(encoding="utf-8").splitlines()]
         assert lines[0] == f"# {PREFIX}{title}"
         assert lines[2].startswith("**Run date:** ") and "**Pipeline commit:** abc1234" in lines[2]
         assert lines[5] == "**Identity check (Samplea):** Sample identity QC: **PASS** — synthetic summary"

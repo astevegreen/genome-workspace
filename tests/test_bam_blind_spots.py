@@ -815,7 +815,7 @@ def test_refresh_pgx_card_with_bam(step10, tmp_path: Path, monkeypatch) -> None:
         return [{"gene": "CYP2D6", "tier": "SYNTH"}]
 
     monkeypatch.setattr(step10, "interpret_pgx_profile", fake_profile)
-    monkeypatch.setattr(step10, "render_pgx_medication_card", lambda label, meta, entries: f"card {label} {len(entries)}\n")
+    monkeypatch.setattr(step10, "render_pgx_medication_card", lambda label, meta, entries, **kw: f"card {label} {len(entries)}\n")
     monkeypatch.setattr(step10, "get_reference_metadata", lambda d: {})
 
     ok = {"status": "OK"}

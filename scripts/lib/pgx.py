@@ -10,7 +10,9 @@ from .cyp2d6_cpic import CYP2D6_ALLELE_AV, CYP2D6_AV_LABEL
 from .genomics import normalize_gt_unphased
 from .hla_traits import HLA_LOW_QUALITY, gene_display, hla_dropped, hla_slots, low_quality_alleles
 from .hla_traits import normalize_hla_allele as normalize_hla_allele  # re-exported for callers of lib.pgx
+from .identity import IDENTITY_FAILED_PREFIX as IDENTITY_FAILED_PREFIX  # re-exported
 from .identity import identity_line
+from .identity import identity_title_prefix as identity_title_prefix  # re-exported for lib.pharmcat
 from .ugt1a1 import counts_label, interpret_ugt1a1
 from .versions import header_block
 
@@ -999,15 +1001,6 @@ def _with_withheld(entries: list[dict[str, Any]], reason: str | None) -> list[di
             })
     out.sort(key=_tier_key)  # stable: rows already in card order keep it
     return out
-
-
-IDENTITY_FAILED_PREFIX = "IDENTITY CHECK FAILED - "
-
-
-def identity_title_prefix(qc: dict[str, Any] | None) -> str:
-    """The report-title prefix for a failed identity check: only when Step 3's VCF sex check is MISMATCH (W-24)."""
-    vcf = ((qc or {}).get("sex_check") or {}).get("vcf") or {}
-    return IDENTITY_FAILED_PREFIX if vcf.get("status") == "MISMATCH" else ""
 
 
 def report_header(

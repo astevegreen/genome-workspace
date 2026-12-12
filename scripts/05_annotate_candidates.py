@@ -30,9 +30,9 @@ from lib.genomics import (
     parse_info_str,
     parse_revstat_stars,
 )
-from lib.identity import identity_line, load_identity_qc
+from lib.identity import IDENTITY_FAILED_PREFIX as IDENTITY_FAILED_PREFIX  # re-exported for the tests
 from lib.report_md import md_cell
-from lib.versions import header_block
+from lib.versions import report_heading
 
 REPO_ROOT = SCRIPT_DIR.parent
 REFERENCE_DIR = REPO_ROOT / "data" / "reference"
@@ -41,24 +41,6 @@ REFERENCE_DIR = REPO_ROOT / "data" / "reference"
 LOF_SCAN_GENES: tuple[str, ...] = tuple(sorted(ACMG_SF_GENES - {"HFE"}))
 
 PRIMARY_BUCKET_NAMES: tuple[str, ...] = ("incidental_ad_acmg", "hom_hemi_comphet", "carrier_ar_xl", "plp_unknown_moi")
-
-
-IDENTITY_FAILED_PREFIX = "IDENTITY CHECK FAILED - "
-
-
-def vcf_sex_mismatch(qc: dict[str, Any] | None) -> bool:
-    """True only when Step 3's VCF sex check failed; a BAM mismatch is handled by withholding BAM results."""
-    return ((qc or {}).get("sex_check") or {}).get("vcf", {}).get("status") == "MISMATCH"
-
-
-def report_heading(
-    title: str, label: str, reports_dir: Path, run_date: str | None, versions: dict[str, Any] | None = None
-) -> list[str]:
-    """A report's title (prefixed on a VCF sex mismatch) and the shared header block: run date, versions, identity."""
-    qc = load_identity_qc(reports_dir)
-    prefix = IDENTITY_FAILED_PREFIX if vcf_sex_mismatch(qc) else ""
-    header = header_block(label, identity_line=identity_line(qc), versions=versions, run_date=run_date)
-    return [f"# {prefix}{title}", "", header.rstrip("\n")]
 
 
 def _load_step4():

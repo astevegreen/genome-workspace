@@ -61,7 +61,7 @@ def _report(**kw: Any) -> str:
 
 
 def _header_right_under_title(md: str, title: str) -> list[str]:
-    lines = md.splitlines()
+    lines = [ln.rstrip() for ln in md.splitlines()]
     assert lines[0] == title and lines[1] == ""
     return lines[2:]
 

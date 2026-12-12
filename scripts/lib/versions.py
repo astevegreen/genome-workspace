@@ -200,12 +200,14 @@ def header_block(
     identity_line: str | None = None,
     versions: dict[str, Any] | None = None,
     run_date: str | None = None,
+    extra_lines: list[str] | None = None,
 ) -> str:
     """Markdown lines for the top of a report: run date, pipeline commit, tool and data versions, identity line.
 
     `label` is shown only when given. `identity_line` is Step 3's one-line result, filled in by the caller (W-24);
-    None leaves the identity line out. `versions` defaults to collect_versions(); pass a stored snapshot meta
-    "versions" dict to head a re-render with the versions of the run it shows.
+    None leaves the identity line out. `extra_lines` go last, as given (the couple reports' one identity line per
+    partner). `versions` defaults to collect_versions(); pass a stored snapshot meta "versions" dict to head a
+    re-render with the versions of the run it shows. Every line but the last ends in a markdown line break.
     """
     v = versions if versions is not None else collect_versions()
     tools = v.get("tools", {})
@@ -230,5 +232,18 @@ def header_block(
                  f"{len(pgs)} PGS score file(s)")
     if identity_line:
         lines.append(f"**Identity check:** {identity_line}")
+    lines.extend(extra_lines or [])
     # Two trailing spaces are a markdown line break: without them a viewer runs the lines into one paragraph
     return "  \n".join(lines) + "\n"
+
+
+def report_heading(
+    title: str, label: str, reports_dir: Path, run_date: str | None, versions: dict[str, Any] | None = None
+) -> list[str]:
+    """A one-sample report's opening lines: its title (prefixed when the VCF sex check failed) and header_block with
+    that sample's Step 3 identity line."""
+    from .identity import identity_line, identity_title_prefix, load_identity_qc
+
+    qc = load_identity_qc(reports_dir)
+    header = header_block(label, identity_line=identity_line(qc), versions=versions, run_date=run_date)
+    return [f"# {identity_title_prefix(qc)}{title}", "", header.rstrip("\n")]

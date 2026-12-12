@@ -47,7 +47,7 @@ def _qc(status: str = "PASS", vcf_sex: str = "MATCH") -> dict[str, Any]:
 
 
 def test_header_sits_under_the_title(step10):
-    lines = _render(step10, _qc()).splitlines()
+    lines = [ln.rstrip() for ln in _render(step10, _qc()).splitlines()]
     today = datetime.date.today().isoformat()
     assert lines[0] == f"# {TITLE}"
     assert lines[1] == ""
@@ -71,7 +71,7 @@ def test_identity_shown_once(step10, qc):
 
 def test_rerender_keeps_header_and_note(step10):
     md = _render(step10, _qc(), rerender={"bam_run_date": "2099-03-04", "stored": []})
-    lines = md.splitlines()
+    lines = [ln.rstrip() for ln in md.splitlines()]
     assert lines[0] == f"# {TITLE}" and lines[2] == "**Sample:** sample_a"
     assert "results from the 2099-03-04 BAM run" in md
     assert md.count("Sample identity QC:") == 1
