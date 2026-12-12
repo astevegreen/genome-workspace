@@ -43,8 +43,9 @@ from lib.genomics import (
     load_gencode_cds,
     require_contig,
 )
-from lib.identity import GRCH38_X_PARS, load_bam_results
+from lib.identity import GRCH38_X_PARS, identity_line, load_bam_results, load_identity_qc
 from lib.report_md import md_cell
+from lib.versions import header_block
 
 REPO_ROOT = SCRIPT_DIR.parent
 REFERENCE_DIR = REPO_ROOT / "data" / "reference"
@@ -60,6 +61,23 @@ def _load_step7():
 
 
 _step7 = _load_step7()
+
+
+def couple_heading(
+    title: str, partners: list[tuple[str, Path]], run_date: str | None, versions: dict[str, Any] | None = None
+) -> list[str]:
+    """A couple report's title and header: one versions block, then one identity line per partner (label, reports
+    dir). The title is prefixed when either partner's VCF sex check failed."""
+    qcs = [(lbl, load_identity_qc(rep_dir)) for lbl, rep_dir in partners]
+    failed = any(_step7.vcf_sex_mismatch(qc) for _, qc in qcs)
+    prefix = _step7.IDENTITY_FAILED_PREFIX if failed else ""
+    header = header_block("", identity_line=None, versions=versions, run_date=run_date).rstrip("\n")
+    return [
+        f"# {prefix}{title}",
+        "",
+        header,
+        *(f"**Identity check ({lbl.title()}):** {identity_line(qc)}" for lbl, qc in qcs),
+    ]
 
 
 def check_sex_qc(norm_vcf: Path, expected_sex: str) -> dict[str, Any]:
@@ -517,8 +535,11 @@ def render_plain_language_summary(
     failed_runs: list[str] | None = None,
     not_assessed_extra: list[str] | None = None,
     male_x_snv: list[dict[str, Any]] | None = None,
+    heading: list[str] | None = None,
 ) -> str:
-    """Auto-generate a clear, jargon-light summary synced to the live pipeline outputs."""
+    """Auto-generate a clear, jargon-light summary synced to the live pipeline outputs.
+
+    `heading` (from couple_heading) replaces the bare title line: title, versions header and identity lines."""
     m_name, f_name = male_lbl.title(), fem_lbl.title()
     male_x_snv = male_x_snv or []
     # The 25% list counts only genes with a recessive (or unknown) inheritance mode; the rest are named apart
@@ -546,7 +567,7 @@ def render_plain_language_summary(
     repeat_names = ", ".join(f"*{m['gene']}*" for m in shared_repeats)
 
     md = [
-        f"# Genetic Carrier Screening & Genome Comparison Summary ({m_name} & {f_name})",
+        *(heading or [f"# Genetic Carrier Screening & Genome Comparison Summary ({m_name} & {f_name})"]),
         "",
         f"**Analysis Date:** {ref_meta['run_date']}  ",
         f"**Reference Databases:** NCBI ClinVar GRCh38 (`{ref_meta['clinvar_date']}`), GenCC (`{ref_meta['gencc_date']}`), "
@@ -1089,8 +1110,12 @@ def main() -> None:
         json.dump(payload, f, indent=2)
 
     # Render technical Markdown Couple Report
+    partners = [(male_lbl, male_rep), (fem_lbl, fem_rep)]
     md = [
-        f"# Couple Reproductive Carrier Screening Report ({male_lbl.title()} + {fem_lbl.title()})",
+        *couple_heading(
+            f"Couple Reproductive Carrier Screening Report ({male_lbl.title()} + {fem_lbl.title()})",
+            partners, ref_meta["run_date"],
+        ),
         "",
         f"**Run Date:** {ref_meta['run_date']} | **ClinVar:** {ref_meta['clinvar_date']} | "
         f"**GenCC:** {ref_meta['gencc_date']} | **ACMG SF:** {ref_meta['acmg_sf_version']} | **GENCODE:** {ref_meta['gencode_release']}",
@@ -1407,6 +1432,10 @@ def main() -> None:
         failed_runs=failed_runs,
         not_assessed_extra=not_assessed_extra,
         male_x_snv=male_x_snv,
+        heading=couple_heading(
+            f"Genetic Carrier Screening & Genome Comparison Summary ({male_lbl.title()} & {fem_lbl.title()})",
+            partners, ref_meta["run_date"],
+        ),
     )
     plain_path = out_dir / "plain_language_summary.md"
     plain_path.write_text(plain_md, encoding="utf-8")
