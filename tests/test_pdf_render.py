@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import stat
 import sys
 from pathlib import Path
@@ -17,12 +18,16 @@ from lib.pdf_render import (
     chrome_print_command,
     escape_star_alleles,
     find_browser,
+    footer_text,
     markdown_to_html_body,
     max_table_columns,
     normalize_markdown,
+    merge_extra_table_cells,
     page_orientation,
     render_pdf,
+    report_date,
     report_markdown_files,
+    stale_banner,
 )
 
 
@@ -146,3 +151,81 @@ def test_render_pdf_keeps_old_pdf_when_browser_fails(tmp_path, mode):
     with pytest.raises(RuntimeError, match="did not write a PDF"):
         render_pdf(md, pdf, _fake_browser(tmp_path, mode), tmp_path / "work")
     assert pdf.read_bytes() == b"%PDF-old"
+
+
+def _set_mtime(path: Path, iso_day: str) -> None:
+    import datetime
+
+    ts = datetime.datetime.fromisoformat(iso_day + "T12:00:00").timestamp()
+    os.utime(path, (ts, ts))
+
+
+def test_report_date_prefers_the_reports_own_date_line(tmp_path):
+    md = tmp_path / "pgx.md"
+    md.write_text("# Card\n\n**Generated:** 2026-03-04 | **Reference Basis:** x\n", encoding="utf-8")
+    _set_mtime(md, "2026-12-01")
+    assert report_date(md) == "2026-03-04"
+    md.write_text("# QC\n\n**Run date:** 2026-05-06 | **Result:** ok\n", encoding="utf-8")
+    assert report_date(md) == "2026-05-06"
+
+
+def test_report_date_falls_back_to_mtime(tmp_path):
+    md = tmp_path / "plain.md"
+    md.write_text("# No date line\n", encoding="utf-8")
+    _set_mtime(md, "2026-11-20")
+    assert report_date(md) == "2026-11-20"
+
+
+def test_footer_gives_report_date_and_render_date(tmp_path):
+    md = tmp_path / "plain.md"
+    md.write_text("# T\n", encoding="utf-8")
+    _set_mtime(md, "2026-11-20")
+    assert footer_text(md, "2026-12-12") == "Report generated 2026-11-20 \u00b7 PDF rendered 2026-12-12"
+    assert "Report generated 2026-11-20" in build_html_document("t", "# T\n", footer_text(md, "2026-12-12"))
+
+
+def test_stale_banner_when_md_older_than_run_status(tmp_path):
+    md = tmp_path / "card.md"
+    md.write_text("# Card\n", encoding="utf-8")
+    status = tmp_path / "run_status.json"
+    status.write_text("{}", encoding="utf-8")
+    _set_mtime(md, "2026-11-20")
+    _set_mtime(status, "2026-12-12")
+    msg = stale_banner(md, status)
+    assert msg == "Not refreshed in this run: this report's source is from 2026-11-20."
+    doc = build_html_document("card", "# Card\n", banner=msg)
+    assert '<div class="stale-banner">Not refreshed in this run: this report&#x27;s source is from 2026-11-20.</div>' in doc
+    assert doc.index('stale-banner">') < doc.index("<h1>")
+
+
+def test_no_banner_when_md_is_current_or_status_absent(tmp_path):
+    md = tmp_path / "card.md"
+    md.write_text("# Card\n", encoding="utf-8")
+    status = tmp_path / "run_status.json"
+    assert stale_banner(md, status) == ""  # no run_status.json
+    status.write_text("{}", encoding="utf-8")
+    _set_mtime(status, "2026-12-01")
+    _set_mtime(md, "2026-12-12")
+    assert stale_banner(md, status) == ""
+    assert '<div class="stale-banner">' not in build_html_document("card", "# Card\n", banner="")
+
+
+def test_extra_cells_are_merged_into_the_last_column_not_dropped():
+    text = "| A | B |\n|---|---|\n| one | two | three |\n| ok | fine |\n"
+    assert "| one | two \\| three |" in merge_extra_table_cells(text)
+    body = markdown_to_html_body(text)
+    assert body.count("<tr>") == 3 and "three" in body and "fine" in body
+    assert body.count("<td>") == 4
+
+
+def test_extra_cell_guard_ignores_fences_and_other_tables():
+    text = "```\n| A | B |\n|---|---|\n| x | y | z |\n```\n\n" + _table(3) + "\n"
+    assert merge_extra_table_cells(text).strip() == text.strip()
+
+
+def test_every_page_carries_title_and_page_numbers():
+    doc = build_html_document("fallback", "# Carrier Screening Report\n\ntext\n")
+    assert '@bottom-left { content: "Carrier Screening Report"' in doc
+    assert 'content: "Page " counter(page) " of " counter(pages)' in doc
+    assert 'content: "fallback"' in build_html_document("fallback", "no heading\n")
+    assert 'content: "a \\"q\\""' in build_html_document("t", '# a "q"\n')
