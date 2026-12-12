@@ -18,7 +18,12 @@ SCRIPT_DIR = Path(__file__).resolve().parent.parent / "scripts"
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from lib.pgx import interpret_pgx_profile, render_pgx_medication_card  # noqa: E402
+from lib.pgx import (  # noqa: E402
+    PHARMCAT_ONLY_GENES,
+    PHARMCAT_ONLY_NOT_RUN,
+    interpret_pgx_profile,
+    render_pgx_medication_card,
+)
 from lib.pharmcat import CARD_PHARMCAT_LABEL, STATUS_ORDER, card_pharmcat_labels  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("step11_w19_under_test", SCRIPT_DIR / "11_pharmcat_crosscheck.py")
@@ -39,8 +44,16 @@ PC_HEADER = "Gene\tSource Diplotype\tPhenotype\tActivity Score\tMissing position
 
 
 def _body(md: str) -> str:
-    """The card from its "Generated" line on, below the W-24c header (which names the PharmCAT version)."""
-    return md[md.index("**Generated:**"):]
+    """The card from section 2 on: below the W-24c header (which names the PharmCAT version) and section 1b
+    (F-08, genes only PharmCAT calls, which names PharmCAT by design; see _section_1b)."""
+    return md[md.index("\n## 2. "):]
+
+
+def _section_1b(md: str) -> dict[str, str]:
+    """{gene: PharmCAT phenotype cell} from section 1b."""
+    part = md.split("## 1b. ", 1)[1].split("## 2.", 1)[0]
+    return {line.split("|")[1].strip().strip("*"): line.split("|")[2].strip()
+            for line in part.splitlines() if line.startswith("| **")}
 
 
 def _entries() -> list[dict[str, Any]]:
@@ -65,19 +78,29 @@ def _write_card_like_step7(rep: Path, entries: list[dict[str, Any]]) -> str:
 
 
 def _strip_pharmcat_column(md: str) -> str:
-    """Drop the last cell of every section 2 table row (header, rule and gene rows)."""
+    """Drop the last cell of every section 2 table row (header, rule and gene rows), and put section 1b's phenotype
+    cells back to their text before PharmCAT ran (tests check section 1b itself with _section_1b)."""
     out = []
+    section = ""
     for line in md.splitlines(keepends=True):
-        if line.startswith("|") and (HEADER in line or line.startswith("|---") or line.startswith("| **")):
+        if line.startswith("## "):
+            section = line.split(" ", 2)[1]
+        if section == "2." and line.startswith("|") and (
+            HEADER in line or line.startswith("|---") or line.startswith("| **")
+        ):
             body = line.rstrip("\n")
             line = body[: body.rstrip(" |").rfind("|") + 1] + "\n"
+        elif section == "1b." and line.startswith("| **"):
+            cells = line.rstrip("\n").split("|")
+            cells[2] = f" {PHARMCAT_ONLY_NOT_RUN} "
+            line = "|".join(cells) + "\n"
         out.append(line)
     return "".join(out)
 
 
 def _table_rows(md: str) -> dict[str, str]:
     """{gene: PharmCAT cell} from the section 2 table."""
-    table = md.split("## 2. Complete CPIC Tier-1 Gene Summary", 1)[1].split("## 3.", 1)[0]
+    table = md.split("## 2. CPIC guideline genes (plus BCHE, which has no CPIC guideline)", 1)[1].split("## 3.", 1)[0]
     rows = {}
     for line in table.splitlines():
         if line.startswith("| **"):
@@ -116,6 +139,8 @@ def test_render_without_labels_is_unchanged_and_with_labels_adds_last_column() -
     assert {g for g, c in cells.items() if c != "agrees"} == {e["gene"] for e in entries} - {"CYP2C19"}
     assert all(c in ("agrees", "not called") for c in cells.values())
     assert _strip_pharmcat_column(flagged) == plain
+    # labels alone (no section 1b phenotypes) leave section 1b as it was before PharmCAT ran
+    assert set(_section_1b(flagged).values()) == {PHARMCAT_ONLY_NOT_RUN}
 
 
 # --------------------------------------------------------------------------- re-render fidelity
@@ -132,6 +157,9 @@ def test_refresh_reproduces_the_step7_card_apart_from_the_column(tmp_path: Path)
     assert step11.refresh_card(LABEL, tmp_path, rows)
     flagged = (tmp_path / "pgx_medication_card.md").read_text(encoding="utf-8")
     assert flagged != original and _strip_pharmcat_column(flagged) == original
+    # section 1b: every gene "PharmCAT not run" on Step 7's card; PharmCAT ran without them here, so "not called"
+    assert _section_1b(original) == dict.fromkeys(PHARMCAT_ONLY_GENES, PHARMCAT_ONLY_NOT_RUN)
+    assert _section_1b(flagged) == dict.fromkeys(PHARMCAT_ONLY_GENES, "not called")
     assert f"**Generated:** {RUN_DATE} |" in flagged
     assert _table_rows(flagged)[genes[0]] == "disagrees: see cross-check"
     assert (tmp_path / "pgx_medication_card.tsv").read_bytes() == tsv_before
@@ -241,6 +269,8 @@ def test_step11_flags_a_disagreeing_gene_on_the_card(run11, monkeypatch) -> None
     assert cells["CYP2D6"] == "not called"  # on the card, absent from PharmCAT's output: CARD_ONLY
     assert "GENEZ" not in cells and "GENEZ" not in md  # PharmCAT-only genes are not added to the card
     assert _strip_pharmcat_column(md) == run11["md"]
+    # PharmCAT's output named none of the section 1b genes, so after a successful run they read "not called"
+    assert _section_1b(md) == dict.fromkeys(PHARMCAT_ONLY_GENES, "not called")
     assert (run11["rep"] / "pgx_medication_card.tsv").read_bytes() == tsv_before
 
 

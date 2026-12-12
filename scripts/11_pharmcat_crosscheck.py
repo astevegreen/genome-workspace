@@ -8,7 +8,8 @@ Step 11: PharmCAT cross-check of the medication card.
   4. Compares PharmCAT gene by gene with pgx_medication_card.tsv and writes
      results/reports/<label>/pharmcat_crosscheck.{md,tsv}, with PharmCAT's own reports in pharmcat/.
   5. Re-renders pgx_medication_card.md from the card TSV with a "PharmCAT" column in the section 2 table
-     (the TSV is left as it is). If PharmCAT fails, the card is re-rendered without the column.
+     and PharmCAT's phenotypes in section 1b (genes only PharmCAT calls); the TSV is left as it is.
+     If PharmCAT fails, the card is re-rendered without either, as Step 7 wrote it.
 Skips cleanly when PharmCAT is not installed or Step 7 has not written the card yet.
 """
 
@@ -40,6 +41,7 @@ from lib.pharmcat import (
     describe_input_at,
     parse_calls_only_tsv,
     parse_phenotype_json,
+    pharmcat_only_phenotypes,
     render_crosscheck_report,
     write_outside_calls,
     write_pharmcat_input,
@@ -82,11 +84,13 @@ _GENERATED = re.compile(r"^\*\*Generated:\*\* (.*?) \| \*\*Reference Basis:", re
 
 
 def refresh_card(label: str, rep_dir: Path, rows: list[dict] | None, bam_withheld: bool = False) -> bool:
-    """Re-render pgx_medication_card.md as Step 7 (or Step 10) last wrote it, plus the PharmCAT column.
+    """Re-render pgx_medication_card.md as Step 7 (or Step 10) last wrote it, plus the PharmCAT column and
+    PharmCAT's phenotypes in section 1b.
 
     The inputs are the ones that render used: the entries in pgx_medication_card.tsv, which Steps 7 and 10 write
     from the same list in the same run (with each BAM-derived row's BAM run date and confidence), and the run date
-    from the card's own "Generated" line. With rows=None the card goes back to its render without the column.
+    from the card's own "Generated" line. With rows=None the card goes back to its render without the column
+    (section 1b then reads "PharmCAT not run").
     `bam_withheld` (the identity QC kept the BAM results out) names them withheld, as Step 7 does. The header's
     identity line comes from sample_identity_qc.json; with no such file the line is left out, as on a card rendered without
     it, so the re-render still matches Step 7's card apart from the column. Returns False,
@@ -105,10 +109,11 @@ def refresh_card(label: str, rep_dir: Path, rows: list[dict] | None, bam_withhel
         return False
     entries = df.to_dict("records")
     labels = card_pharmcat_labels(rows) if rows is not None else None
+    only = pharmcat_only_phenotypes(rows) if rows is not None else None
     withheld = BAM_WITHHELD_IDENTITY_QC if bam_withheld else None
     card_md.write_text(
         render_pgx_medication_card(label, {"run_date": m.group(1)}, entries, pharmcat=labels, bam_withheld=withheld,
-                                   identity_qc=load_identity_qc(rep_dir)),
+                                   identity_qc=load_identity_qc(rep_dir), pharmcat_only=only),
         encoding="utf-8",
     )
     return True
@@ -217,7 +222,7 @@ def main() -> None:
     for p in stale:
         remove_path(p)
     if refresh_card(label, rep_dir, rows, bam_withheld=bam_withheld):
-        print(f"[{label}] Medication card updated with the PharmCAT column.")
+        print(f"[{label}] Medication card updated with the PharmCAT column and section 1b.")
     disagree = sum(1 for r in rows if r["status"] == "DISAGREE")
     print(f"[{label}] PharmCAT cross-check written to {rep_dir / 'pharmcat_crosscheck.md'} ({disagree} disagreement(s)).")
 

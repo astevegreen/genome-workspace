@@ -75,7 +75,7 @@ def _card(entries: list[dict[str, Any]], **kwargs: Any) -> str:
 
 def _table(md: str) -> dict[str, list[str]]:
     """{gene: cells} from the section 2 table."""
-    table = md.split("## 2. Complete CPIC Tier-1 Gene Summary", 1)[1].split("## 3.", 1)[0]
+    table = md.split("## 2. CPIC guideline genes (plus BCHE, which has no CPIC guideline)", 1)[1].split("## 3.", 1)[0]
     rows = {}
     for line in table.splitlines():
         if line.startswith("| **"):

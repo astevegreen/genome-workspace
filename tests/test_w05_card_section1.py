@@ -33,7 +33,7 @@ def test_one_incomplete_gene_is_named() -> None:
     assert f"_{FIRST} Not fully called: `GENEB` (see section 2)._" in _section1(md)
     assert OLD not in md
     # Section 2 is where the gene's status is shown.
-    assert "## 2. Complete CPIC Tier-1 Gene Summary" in md
+    assert "## 2. CPIC guideline genes (plus BCHE, which has no CPIC guideline)" in md
     assert "| **INCOMPLETE** | **GENEB** |" in md.split("## 2.", 1)[1]
 
 
