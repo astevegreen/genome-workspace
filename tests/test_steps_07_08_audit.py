@@ -321,11 +321,6 @@ def _summary(**overrides: Any) -> str:
     return step8.render_plain_language_summary(**kwargs)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Wording left to the owner: the plain summary labels a partner gene 'Cleared' from zero rare "
-    "variants and zero SVs alone, even when much of its coding sequence lacks >=10x PASS coverage.",
-)
 def test_step8_partner_gene_with_poor_coverage_is_not_cleared() -> None:
     md = _summary(partner_rescue_rows=[{
         "carrier_partner": "sampleA", "checked_partner": "sampleB", "gene": "GENEAR", "moi": "AR",
