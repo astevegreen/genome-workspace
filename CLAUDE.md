@@ -24,8 +24,9 @@ Runbook: `docs/pipeline.md`. Build items and owner decisions: `docs/follow-ups.m
 
 ## Before debugging a failed run as a code bug
 - Raw VCFs live on the owner's Google Drive (paths in `config/samples.tsv`): check that they are reachable.
-- BAMs and CRAMs in `data/alignments/<label>/` are symlinks to the external drive `D:`. With D: unplugged, Step 10
-  skips; that is expected, not a bug.
+- BAMs and CRAMs in `data/alignments/<label>/` are symlinks to the external drive `D:`. With no alignment link Step 10 is
+  skipped and earlier BAM results are kept; with the link present but D: unplugged, Step 10 re-renders from its
+  cached results. Both are expected, not a bug.
 
 ## Git
 - One branch per change from `origin/main`, `<type>/<slug>` (`feat` `fix` `chore` `docs` `test` `refactor`), in its

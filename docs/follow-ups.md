@@ -61,13 +61,15 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
    notes and hooks but runs only by hand (a few minutes). Proposal: a second job in `.github/workflows/ci.yml` with
    `actions/setup-node` and `node --test tools/`, path-filtered to `tools/**`. This changes a workflow, so it needs
    the rail audit first.
-10. [ ] **More blind-spot callers (owner: scope and tool install).** Step 10 already covers *SMN1*/*SMN2*
+10. [ ] **More blind-spot callers (owner: tool installs, a later push).** Step 10 already covers *SMN1*/*SMN2*
     (SMNCopyNumberCaller), *FMR1* and the other repeat loci (ExpansionHunter), *CYP2D6* (Cyrius) and HLA (T1K).
-    `docs/wgs_blind_spots.md` still lists *HBA1*/*HBA2*, *CYP21A2*, *GBA1* and *PMS2* as unhandled. Proposal: add
-    Illumina Paraphase, which calls copy number and variants in these paralog genes (and *SMN1*, as a cross-check)
-    from a BAM/CRAM. It would be a new Step 10 section, installed by `setup_bam_tools.sh`. Recommendation: do
-    Paraphase first (one tool covers four genes), and keep every result labelled "screening only, confirm
-    clinically", as the existing callers are.
+    `docs/wgs_blind_spots.md` still lists *HBA1*/*HBA2*, *CYP21A2*, *GBA1* and *PMS2* as unhandled.
+    **Decided** (D-21, owner, 12 Dec): drop Paraphase, which needs PacBio HiFi reads, not short reads. For short reads,
+    try Gauchian (*GBA1*) first and Parascopy later; both are tool installs the owner runs, for a later push. Keep
+    every result labelled "screening only, confirm clinically", as the existing callers are.
+    - [ ] Add *FGF14* (SCA27B) as a custom ExpansionHunter locus with the July 2026 thresholds (the normal upper bound
+      lowered from 250 to 179 repeats). Still to build (plan item F-19). Step 10's report line "Screened 31 loci"
+      must update its count when the locus is added.
 11. [x] **Edge cases the new synthetic tests found (owner: they change what reports say).** Three are pinned by a
     strict `xfail` test, marked (xfail); a fix flips that test to a pass.
     **Decided** (Owner, 2 Dec: "Yes the whole batch", to building the open written recommendations in items 11-14,
@@ -312,3 +314,43 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
     - The couple reports' FMR1/SMN1 note (#51) names the partner without BAM results whatever their sex; the no-BAM
       text recommends FMR1 for the female partner only. Recommend: FMR1 for the female partner only, SMN1 for either.
       The owner approved the other question and left this one open.
+18. [ ] **Follow-ups from the 12 Dec improvement push.**
+    - [ ] Step 10 still reads Step 4's compound-het TSV for its phasing check, so pairs that Step 5 later drops (common
+      at BA1, or artifact-flagged) still get an extra phasing check there (after W-09, #71).
+    - [ ] SV overlap uses GENCODE CDS bounds only (W-12, #73), so an SV that touches only a UTR is missed. A GTF loader
+      for full gene bounds would close it.
+    - [ ] Step 7 still stops when a gene's contig is missing from a file; Step 8 now shows "Not checked" instead
+      (W-17, #74).
+    - [ ] The PharmCAT input withholds non-PASS records as no-calls (W-04, #62), but its stats don't count how many
+      were withheld.
+    - [ ] Snapshot side effects for the next "what changed" report: single-het recessive ACMG loss-of-function variants
+      (now reported as carrier candidates, W-08) will show once as removed, and VUS sub-tier variants (canonicalised
+      to VUS, W-22) once as new. Expected, not a fault.
+    - [ ] PDF page numbers ("Page N of M", W-16, #76) are untested in a real browser PDF. The owner checks one PDF
+      after the next run.
+    - [ ] CodeQL alert #11 (from #65) is accepted as a false positive. The owner dismisses it in GitHub's
+      code-scanning UI (agents can't).
+19. [ ] **Owner decisions, 12 Dec 2026.** The owner approved every recommendation of the 12-15 Dec improvement plan
+    ("Write a prompt for me to pick this up in a fresh session ... Include that I have approved all your
+    recommendations"), so D-1..D-25 stand as recommended. Still to build, with the decision:
+    - F-01 CYP2D6 activity values follow CPIC's current table. F-02 CPIC card updates.
+    - F-03 a note on where a heterozygous variant sits in AD/AR genes. F-04 couple summary wording.
+    - F-05 the "Cleared" coverage cutoff, and the hemizygous chrX rule. F-06 Step 8 lists.
+    - F-07 repeat labels. F-08 card PharmCAT-only genes, legend and header. F-09 *APOE* context line.
+    - F-10 loss-of-function mechanism filter. F-11 DQ2.5 in trans. F-12 T1K secondary alleles.
+    - F-13 same-day `.prev`, a VUS note, Step 10 in the snapshot. F-14 front page. F-15 bottom-line blocks.
+    - F-16 newer ClinVar risk terms. F-17 low-penetrance variants counted. F-18 popmax groups.
+    - F-19 *FGF14* locus (item 10).
+    - Step 9 PRS is not part of this push (D-20).
+20. [ ] **Owner wording questions from the 12 Dec push.** The recommendation leads each item (Option 1 keeps what was
+    merged unless stated).
+    - Medication card: when the identity QC fails and there is no BAM at all, HLA rows read "withheld" rather than
+      "never typed". Option 1: keep. Option 2: "never typed". Recommend Option 1.
+    - Couple screen: marker no-calls read "no call (low quality)" / "no call (low depth)". Option 1: keep. Option 2:
+      one "no call" text. Recommend Option 1.
+    - Couple screen: "Not fully checked" replaces "Cleared" when VEP couldn't assess some partner calls. Option 1:
+      keep. Option 2: keep "Cleared" with a footnote. Recommend Option 1.
+    - The annual run's last line lists skipped-by-design steps on most runs (W-15). Option 1: keep. Option 2: list
+      only unexpected skips. Recommend Option 2, as a small later fix.
+    - The section 3 HLA line on the card still suggests running `setup_bam_tools.sh` when BAM results are withheld for
+      identity QC. Option 1: leave. Option 2: reword in a later item. Recommend Option 2.
