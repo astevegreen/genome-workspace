@@ -123,7 +123,10 @@ def test_header_block_sample_output():
          "hla_database": "IPD-IMGT/HLA 3.99.0", "pgs_files": {"PGS000999": "x"},
          "reference": {"clinvar_date": "2099-01-01", "gencc_date": "2099-01-02", "gencode_release": "v46"}}
     text = vm.header_block("sample_a", "sex and relatedness checks passed", versions=v, run_date="2099-02-03")
-    assert text.splitlines() == [
+    lines = text.splitlines()
+    # Every line but the last ends in a markdown line break, so a viewer keeps them on separate lines
+    assert all(line.endswith("  ") for line in lines[:-1]) and not lines[-1].endswith(" ")
+    assert [line.rstrip() for line in lines] == [
         "**Sample:** sample_a",
         "**Run date:** 2099-02-03 | **Pipeline commit:** abc1234",
         "**Tools:** bcftools 1.20 | samtools not found | plink2 PLINK v2.0 | VEP not found | PharmCAT not found | "
