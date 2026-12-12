@@ -91,7 +91,7 @@ def test_step10_table_has_moi_and_alleles_expanded_columns() -> None:
     md = _report(_eh(ONE_EXPANDED))
     header = next(ln for ln in md.splitlines() if ln.startswith("| Locus |"))
     assert header == ("| Locus | Condition | Repeat Unit | Genotype (Units) | 95% CI | Normal Max | Classification | "
-                      "MOI | Alleles expanded | Depth |")
+                      "MOI | Alleles expanded | Depth | Note |")
     fxn = _table_row(md, "FXN")
     assert len(fxn) == len(header.strip("|").split("|"))
     assert fxn[6:9] == ["**EXPANDED_PATHOGENIC_RANGE**", "AR", "1"]
