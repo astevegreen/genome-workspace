@@ -216,6 +216,28 @@ def _fmt_dp(dp: Any) -> str:
     return str(int(f)) if f.is_integer() else str(dp)
 
 
+# Step 7 marker statuses whose call is not usable; the medication card treats both as no call (lib/pgx.py
+# _alt_dosage). REF_LOW_DP is a reference call below 10x or not PASS: depth tells the two apart.
+_MARKER_NO_CALL_LOW_QUALITY = "no call (low quality)"
+_MARKER_NO_CALL_LOW_DEPTH = "no call (low depth)"
+
+
+def _marker_cell(status: Any, gt: Any, dp: Any) -> str:
+    """Plain-summary text for one partner's targeted-marker call: a low-confidence variant or a low-depth /
+    not-PASS reference call reads as no call, never as the genotype; any other status keeps its genotype text."""
+    status = "" if status is None or (isinstance(status, float) and pd.isna(status)) else str(status)
+    if status == "VARIANT_LOW_CONFIDENCE":
+        return _MARKER_NO_CALL_LOW_QUALITY
+    if status == "REF_LOW_DP":
+        try:
+            deep = dp is not None and not pd.isna(dp) and float(dp) >= 10
+        except (TypeError, ValueError):
+            deep = False
+        # At 10x or more the reference block failed a filter rather than lacking depth
+        return _MARKER_NO_CALL_LOW_QUALITY if deep else _MARKER_NO_CALL_LOW_DEPTH
+    return str(gt)
+
+
 def _load_bam_summary(rep_dir: Path) -> dict[str, Any] | None:
     """Step 10 results, or None if absent or the Step 3 identity QC failed for this sample."""
     return load_bam_results(rep_dir)
@@ -347,12 +369,15 @@ def render_plain_language_summary(
     m_name, f_name = male_lbl.title(), fem_lbl.title()
     tm_by_rs = {str(r["rsid"]): r for _, r in tm_merged.iterrows()}
 
+    def _cell(r: Any, who: str) -> str:
+        return _marker_cell(r.get(f"status_{who}"), r[f"gt_{who}"], r.get(f"dp_{who}"))
+
     def _gt(rsid: str, who: str) -> str:
         r = tm_by_rs.get(rsid)
         if r is None:
             return "N/A"
-        # As in Step 7: a low-depth reference call is no call for APOE
-        return "./." if r.get(f"status_{who}") == "REF_LOW_DP" else str(r[f"gt_{who}"])
+        # As in Step 7: a low-confidence variant or a low-depth reference call is no call for APOE
+        return _cell(r, who)
 
     m_apoe = derive_apoe_diplotype(_gt("rs429358", male_lbl), _gt("rs7412", male_lbl))
     f_apoe = derive_apoe_diplotype(_gt("rs429358", fem_lbl), _gt("rs7412", fem_lbl))
@@ -476,9 +501,10 @@ def render_plain_language_summary(
         "|---|---|---|---|---|",
     ])
     for _, r in tm_merged[tm_merged["category"] == "pgx"].iterrows():
-        m_gt = str(r[f"gt_{male_lbl}"])
-        f_gt = str(r[f"gt_{fem_lbl}"])
-        # Show all PGx rows where either partner carries a variant, plus summarize key toxicity genes
+        m_gt = _cell(r, male_lbl)
+        f_gt = _cell(r, fem_lbl)
+        # Show all PGx rows where either partner carries a variant or has no usable call, plus summarize key
+        # toxicity genes; a no-call cell has no "REF", so a low-depth reference call is not hidden
         if "REF" not in m_gt or "REF" not in f_gt or r["gene"] in ("DPYD", "TPMT", "NUDT15", "CYP2D6"):
             md.append(f"| **{r['gene']}** | {r['rsid']} | `{m_gt}` | `{f_gt}` | {r['description']} |")
 
@@ -493,7 +519,7 @@ def render_plain_language_summary(
             continue
         cat_lbl = "Clinical" if r["category"] == "clinical" else "Common Trait"
         md.append(
-            f"| {cat_lbl} | **{r['gene']}** | {r['rsid']} | `{r[f'gt_{male_lbl}']}` | `{r[f'gt_{fem_lbl}']}` | {r['description']} |"
+            f"| {cat_lbl} | **{r['gene']}** | {r['rsid']} | `{_cell(r, male_lbl)}` | `{_cell(r, fem_lbl)}` | {r['description']} |"
         )
 
     md.extend([
