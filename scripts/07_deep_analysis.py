@@ -280,6 +280,18 @@ def _calls_another_alt(rec: pysam.VariantRecord, sample: Any) -> bool:
     return any(a and a <= len(alts) and not alts[a - 1].startswith("<") and alts[a - 1] != "." for a in sample.get("GT") or ())
 
 
+def _apoe_marker_text(status: str, gt_str: str, dp: int | None) -> str:
+    """Genotype text an APOE marker feeds into derive_apoe_diplotype. As on the medication card (lib/pgx.py
+    _alt_dosage), a low-confidence variant (not PASS) or a reference call below 10x or not PASS is no call, so
+    the diplotype comes out unresolved rather than built from an allele the caller did not confirm. Step 8's
+    _marker_cell applies the same rule."""
+    if status == "VARIANT_LOW_CONFIDENCE":
+        return "no call (low quality)"
+    if status == "REF_LOW_DP":
+        return "no call (low quality)" if dp is not None and dp >= 10 else "no call (low depth)"
+    return gt_str
+
+
 def run_targeted_marker_genotyping(
     gvcf_path: Path,
     norm_vcf_path: Path,
@@ -363,7 +375,7 @@ def run_targeted_marker_genotyping(
                     status = "REF_LOW_DP"
 
             if rsid in ("rs429358", "rs7412"):
-                apoe_gts[rsid] = "./." if status == "REF_LOW_DP" else gt_str
+                apoe_gts[rsid] = _apoe_marker_text(status, gt_str, dp)
 
             rows.append({
                 "category": category,
