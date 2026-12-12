@@ -16,7 +16,7 @@ from typing import Any
 import pysam
 
 from lib.hla_traits import hla_dropped, hla_slots, is_null_allele
-from lib.pgx import identity_title_prefix, report_header
+from lib.pgx import PHARMCAT_ONLY_GENES, identity_title_prefix, report_header
 from lib.ugt1a1 import UGT1A1_CHROM, UGT1A1_TA_POS, counts_label
 
 REF_BLOCK_MIN_DP = 10  # same 10x floor the card uses for G6PD reference calls
@@ -495,6 +495,20 @@ CARD_PHARMCAT_LABEL = {
 def card_pharmcat_labels(rows: list[dict[str, Any]]) -> dict[str, str]:
     """{gene: card column label} for the cross-check rows of genes on the card."""
     return {str(r["gene"]): CARD_PHARMCAT_LABEL[r["status"]] for r in rows if r["status"] in CARD_PHARMCAT_LABEL}
+
+
+def pharmcat_only_phenotypes(rows: list[dict[str, Any]]) -> dict[str, str]:
+    """{gene: PharmCAT phenotype} for the card's section 1b (lib.pgx.PHARMCAT_ONLY_GENES), from the cross-check rows.
+
+    A gene PharmCAT left uncalled ("No Result", "n/a", ...) maps to "", which the card shows as "not called".
+    """
+    out: dict[str, str] = {}
+    for r in rows:
+        gene = str(r.get("gene", ""))
+        if gene in PHARMCAT_ONLY_GENES:
+            pheno = str(r.get("pharmcat_phenotype") or "").strip()
+            out[gene] = "" if pheno.lower() in _NO_CALL else pheno
+    return out
 
 
 def render_crosscheck_report(

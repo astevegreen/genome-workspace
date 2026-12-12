@@ -1,4 +1,4 @@
-"""CPIC Tier-1 pharmacogenomics (PGx) star-allele interpretation & medication card renderer."""
+"""CPIC guideline pharmacogenomics (PGx) star-allele interpretation & medication card renderer."""
 
 from __future__ import annotations
 
@@ -30,6 +30,28 @@ CYP2D6_UM_5HT3_NOTE = (
 CYP2B6_DRUGS = "Efavirenz, methadone, sertraline"
 CYP2B6_SERTRALINE_NOTE = "Sertraline: see the CPIC SSRI guideline (CYP2C19 together with CYP2B6)."
 CYP2B6_METHADONE_NOTE = "Methadone: No dose change from CYP2B6 (CPIC 2024)."
+
+# Card header, legend and section 1b as the owner approved them (D-9, 12 Dec 2026); keep them verbatim
+CARD_GENES_HEADING = "CPIC guideline genes (plus BCHE, which has no CPIC guideline)"
+CARD_STATUS_LEGEND = (
+    "ACTIONABLE: CPIC advises changing the drug or dose. MODERATE: caution or monitoring. "
+    "PARTIAL: only some of the gene's variants could be checked. INCOMPLETE: not called. NORMAL: standard prescribing."
+)
+PHARMCAT_ONLY_HEADING = "Genes only PharmCAT calls"
+# Genes PharmCAT calls that the card's own marker checks do not cover; section 1b shows PharmCAT's phenotype
+PHARMCAT_ONLY_GENES = ("ABCG2", "CACNA1S", "CFTR", "CYP3A4", "IFNL3", "NAT2", "RYR1")
+MALIGNANT_HYPERTHERMIA_NOTE = (
+    "Linked to malignant hyperthermia under some anaesthetics: if PharmCAT reports a variant, tell your anaesthetist."
+)
+PHARMCAT_ONLY_NOTES = {
+    "CACNA1S": MALIGNANT_HYPERTHERMIA_NOTE,
+    "RYR1": MALIGNANT_HYPERTHERMIA_NOTE,
+    "NAT2": "Hydralazine, isoniazid: see PharmCAT's report in the `pharmcat/` folder next to this card.",
+}
+# Section 1b's phenotype cell before Step 11 has run PharmCAT (Steps 7 and 10, or a failed or skipped Step 11),
+# and for a gene PharmCAT ran on but left without a phenotype
+PHARMCAT_ONLY_NOT_RUN = "PharmCAT not run"
+PHARMCAT_ONLY_NOT_CALLED = "not called"
 
 
 def _cyp2d6_haplotype_av(hap: str) -> float | None:
@@ -1020,12 +1042,18 @@ def render_pgx_medication_card(
     bam_withheld: str | None = None,
     identity_qc: dict[str, Any] | None = None,
     versions: dict[str, Any] | None = None,
+    pharmcat_only: dict[str, str] | None = None,
 ) -> str:
-    """Render a concise, clinician-friendly CPIC Tier-1 Pharmacogenomics Medication Card.
+    """Render a concise, clinician-friendly CPIC guideline Pharmacogenomics Medication Card.
 
     `pharmcat` maps each card gene to its Step 11 cross-check label (lib.pharmcat.card_pharmcat_labels). When given,
     the section 2 table gains a last "PharmCAT" column; a card gene missing from it shows "not called". Without it
     (Steps 7 and 10, or Step 11 with no cross-check) the card is rendered as before.
+
+    Section 1b lists PHARMCAT_ONLY_GENES with `pharmcat_only`, {gene: PharmCAT phenotype} from Step 11
+    (lib.pharmcat.pharmcat_only_phenotypes); a gene missing from it, or with an empty phenotype, shows "not called".
+    Without it every gene there reads "PharmCAT not run", so Step 7's card and Step 11's re-render with no
+    cross-check stay identical.
 
     `bam_withheld` is the reason the Step 10 BAM results were kept off this card (e.g. BAM_WITHHELD_IDENTITY_QC);
     the card then says "withheld: <reason>" for the CYP2D6 Cyrius call, the UGT1A1 TA-repeat count and HLA-A / HLA-B.
@@ -1044,7 +1072,7 @@ def render_pgx_medication_card(
         f"# {identity_title_prefix(identity_qc)}Personal Pharmacogenomics (PGx) Medication Card — {sample_label.title()}",
         "",
         report_header(sample_label, identity_qc, ref_meta.get("run_date"), versions),
-        f"**Generated:** {ref_meta.get('run_date', '')} | **Reference Basis:** CPIC Tier-1 Guidelines (GRCh38 30x WGS)",
+        f"**Generated:** {ref_meta.get('run_date', '')} | **Reference Basis:** CPIC guidelines (GRCh38 30x WGS)",
         "",
         "> **Clinical Notice:** Derived from research-grade 30x WGS VCF/gVCF data. Before changing any prescription or dose, "
         "confirm actionable findings via a CLIA-certified pharmacogenomics test and discuss with your prescribing physician or pharmacist.",
@@ -1069,9 +1097,19 @@ def render_pgx_medication_card(
             summary += f" Not fully called: {genes} (see section 2)."
         md.append(f"_{summary}_")
 
+    md.extend(["", f"## 1b. {PHARMCAT_ONLY_HEADING}", "", "| Gene | PharmCAT phenotype | Note |", "|---|---|---|"])
+    for gene in PHARMCAT_ONLY_GENES:
+        if pharmcat_only is None:
+            pheno = PHARMCAT_ONLY_NOT_RUN
+        else:
+            pheno = _text(pharmcat_only.get(gene)).replace("|", "/") or PHARMCAT_ONLY_NOT_CALLED
+        md.append(f"| **{gene}** | {pheno} | {PHARMCAT_ONLY_NOTES.get(gene, '')} |")
+
     md.extend([
         "",
-        "## 2. Complete CPIC Tier-1 Gene Summary",
+        f"## 2. {CARD_GENES_HEADING}",
+        "",
+        f"_Status: {CARD_STATUS_LEGEND}_",
         "",
         "| Status | Gene | Diplotype / Genotype | Predicted Phenotype | Key Affected Medications | CPIC Guidance Summary |"
         + (" PharmCAT |" if pharmcat is not None else ""),
