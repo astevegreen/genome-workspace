@@ -32,7 +32,7 @@ step10 = _load_script_module("10_bam_blind_spots.py", "step10_w18_under_test")
 step8 = _load_script_module("08_couple_carrier_screen.py", "step8_w18_under_test")
 
 MALE, FEMALE = "sample_a", "partner_b"
-POSITIVE = "**very reassuring for potential offspring**"
+POSITIVE = "No shared carrier gene, X-linked, mitochondrial or new ACMG finding in what this screen could check."
 SNAPSHOT_ROW = "| **Shared Autosomal Recessive Repeat Expansions** |"
 _REF_META = {"run_date": "2000-01-01", "clinvar_date": "c-date", "gencc_date": "g-date",
              "acmg_sf_version": "v3.3 (84 genes)", "gencode_release": "v46"}
@@ -174,7 +174,7 @@ def test_both_partners_one_expanded_allele_at_a_recessive_locus_is_shared() -> N
                        f"{MALE}_alleles_expanded": 1, f"{FEMALE}_alleles_expanded": 1}]
     md = _summary(male_bam, fem_bam)
     assert POSITIVE not in md
-    assert ("found. **1** shared recessive repeat-expansion locus/loci found (*FXN*): both partners have at least "
+    assert ("found. **1** shared recessive repeat-expansion locus/loci found (*FXN*, Sample_A and Partner_B: Friedreich Ataxia): both partners have at least "
             "one expanded allele.") in md
     assert (f"{SNAPSHOT_ROW} **1 shared locus/loci** (*FXN*) | A child has a 25% risk only if *both* parents carry "
             "an expanded allele at the same recessive repeat locus. |") in md
