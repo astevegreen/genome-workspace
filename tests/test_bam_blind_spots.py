@@ -180,6 +180,8 @@ def eh_setup(step10, tmp_path: Path, monkeypatch):
     cat_dir.mkdir(parents=True)
     (cat_dir / "variant_catalog.json").write_text("[]", encoding="utf-8")
     (cat_dir / "variant_catalog.nochr.json").write_text("[]", encoding="utf-8")
+    (cat_dir.parent / "hg38").mkdir()
+    (cat_dir.parent / "hg38" / "variant_catalog.json").write_text("[]", encoding="utf-8")
     monkeypatch.setenv("WGS_TOOLS_DIR", str(tools))
     monkeypatch.setattr(step10, "find_tool", lambda name: f"/opt/{name}")
     bam = tmp_path / "s.bam"
@@ -281,7 +283,7 @@ def test_expansion_hunter_chr_catalog_and_female(step10, eh_setup, monkeypatch) 
 
     monkeypatch.setattr(step10.subprocess, "run", fake_run)
     res = step10.run_expansion_hunter(bam, fasta, "F", work, "s", 1, has_chr=True)
-    assert _arg(seen[0], "--variant-catalog").endswith("grch38/variant_catalog.json")
+    assert _arg(seen[0], "--variant-catalog").endswith("hg38/variant_catalog.json")  # the chr-named catalog
     assert _arg(seen[0], "--sex") == "female"
     assert res["status"] == "OK" and res["n_loci"] == 0 and res["fmr1"] is None
 
@@ -579,8 +581,9 @@ def test_verify_exonic_svs_confirms_depth_drop(step10, tmp_path: Path) -> None:
                   + "cnv\t7\t100\t200\t100\tDEL\t0/1\tGENEC\n",          # contig not in the alignment
                   encoding="utf-8")
     rows = step10.verify_exonic_svs_in_bam(bam, sv, has_chr=True)
-    assert [r["cds_genes"] for r in rows] == ["GENEA", "GENEB"]
-    gap, flat = rows
+    assert [r["cds_genes"] for r in rows] == ["GENEA", "GENEB", "GENEC"]
+    gap, flat, missing = rows
+    assert missing["bam_verdict"] == "CONTIG_NOT_IN_ALIGNMENT" and missing["depth_ratio"] is None
     assert gap["chrom"] == "chr1" and gap["bam_verdict"] == "DEPTH_SUPPORTS_HOM_DEL"
     assert gap["depth_ratio"] < 0.15 and 9.0 <= gap["flank_dp"] <= 11.0 and gap["mapq_inside"] == 0.0
     assert flat["mapq_inside"] == 60.0 and flat["start"] == 60000 and flat["length_bp"] == 2000
