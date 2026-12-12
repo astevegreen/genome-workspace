@@ -417,10 +417,10 @@ def test_cyp2d6_cyrius_interpretation_and_bam_helpers() -> None:
     assert step10.classify_repeat_size("HTT", "17/21") == ("NORMAL", 21)
     assert step10.classify_repeat_size("HTT", "17/42") == ("EXPANDED_PATHOGENIC_RANGE", 42)
 
-    assert step10.classify_sv_bam_support("DEL", 0.02, 55.0, 20, 15) == "CONFIRMED_HOM_DEL"
-    assert step10.classify_sv_bam_support("DEL", 0.51, 55.0, 12, 10) == "CONFIRMED_HET_DEL"
+    assert step10.classify_sv_bam_support("DEL", 0.02, 55.0, 20, 15) == "DEPTH_SUPPORTS_HOM_DEL"
+    assert step10.classify_sv_bam_support("DEL", 0.51, 55.0, 12, 10) == "DEPTH_SUPPORTS_HET_DEL"
     assert step10.classify_sv_bam_support("DEL", 0.98, 55.0, 4, 2) == "NO_DEPTH_DROP_LIKELY_ARTIFACT_OR_REPEAT"
-    assert step10.classify_sv_bam_support("DUP", 1.48, 55.0, 10, 8) == "CONFIRMED_DUP_GAIN"
+    assert step10.classify_sv_bam_support("DUP", 1.48, 55.0, 10, 8) == "DEPTH_SUPPORTS_DUP_GAIN"
     assert step10.classify_sv_bam_support("DUP", 1.01, 55.0, 5, 3) == "NO_DEPTH_GAIN_LIKELY_ARTIFACT_OR_REPEAT"
 
 
