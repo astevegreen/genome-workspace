@@ -45,7 +45,14 @@ from lib.genomics import (
     record_effective_min_dp,
     record_is_pass,
 )
-from lib.identity import GRCH38_X_PARS, bam_results_usable, bam_target_changed, load_bam_results
+from lib.identity import (
+    GRCH38_X_PARS,
+    bam_results_usable,
+    bam_target_changed,
+    identity_line,
+    load_bam_results,
+    load_identity_qc,
+)
 from lib.pgx import (
     BAM_WITHHELD_IDENTITY_QC,
     bam_run_date_of,
@@ -53,6 +60,7 @@ from lib.pgx import (
     render_pgx_medication_card,
 )
 from lib.report_md import md_cell
+from lib.versions import header_block
 
 REPO_ROOT = SCRIPT_DIR.parent
 REFERENCE_DIR = REPO_ROOT / "data" / "reference"
@@ -63,6 +71,24 @@ REDUCED_SENSITIVITY_PCT = 95.0
 DIPLOID_MIN_PASS_DP = 10
 # A male's chrX outside the pseudoautosomal regions has one copy, so it reads at about half the diploid depth
 HEMIZYGOUS_MIN_PASS_DP = DIPLOID_MIN_PASS_DP // 2
+
+
+IDENTITY_FAILED_PREFIX = "IDENTITY CHECK FAILED - "
+
+
+def vcf_sex_mismatch(qc: dict[str, Any] | None) -> bool:
+    """True only when Step 3's VCF sex check failed; a BAM mismatch is handled by withholding BAM results."""
+    return ((qc or {}).get("sex_check") or {}).get("vcf", {}).get("status") == "MISMATCH"
+
+
+def report_heading(
+    title: str, label: str, reports_dir: Path, run_date: str | None, versions: dict[str, Any] | None = None
+) -> list[str]:
+    """A report's title (prefixed on a VCF sex mismatch) and the shared header block: run date, versions, identity."""
+    qc = load_identity_qc(reports_dir)
+    prefix = IDENTITY_FAILED_PREFIX if vcf_sex_mismatch(qc) else ""
+    header = header_block(label, identity_line=identity_line(qc), versions=versions, run_date=run_date)
+    return [f"# {prefix}{title}", "", header.rstrip("\n")]
 
 
 def coverage_min_pass_dp(chrom: str, exons: list[tuple[int, int]], sex: str) -> int:
@@ -546,7 +572,10 @@ def main() -> None:
     )
 
     md = [
-        f"# Personal 30x WGS Deep-Dive Audit ({args.sample.title()}): Exonic CNV/SV, gVCF Coverage & PGx/Risk Markers",
+        *report_heading(
+            f"Personal 30x WGS Deep-Dive Audit ({args.sample.title()}): Exonic CNV/SV, gVCF Coverage & PGx/Risk Markers",
+            args.sample, reports_dir, ref_meta["run_date"],
+        ),
         "",
         f"**Run Date:** {ref_meta['run_date']} | **ClinVar:** {ref_meta['clinvar_date']} | "
         f"**GenCC:** {ref_meta['gencc_date']} | **ACMG SF:** {ref_meta['acmg_sf_version']} | **GENCODE:** {ref_meta['gencode_release']}",
