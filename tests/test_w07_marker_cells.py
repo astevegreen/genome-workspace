@@ -1,6 +1,6 @@
 """Low-confidence marker calls read as no call, never as a confirmed genotype (W-07).
 
-Step 7's APOE diplotype and Step 8's plain-summary sections 3A (APOE), 3B (PGx) and 3C (clinical and trait
+Step 7's APOE diplotype and Step 8's plain-summary sections 3A (APOE), 3B (PGx; the medication card's phenotype since F-04) and 3C (clinical and trait
 markers). Sample labels are generic (sampleA = male partner, sampleB = female partner); every genotype,
 depth and status below is synthetic, and the annotation service is faked.
 """
@@ -152,6 +152,14 @@ _MARKER_ROWS: dict[str, tuple[str, str, tuple[str, str, Any], tuple[str, str, An
     "rs6025": ("clinical", "F5", ("NOT_COVERED", "./.", None), ("REF_CONFIRMED", "0/0 (REF)", 30)),
 }
 
+# Medication card rows per partner (sampleA, sampleB), as Step 7 would write them for the markers above
+_CARD_ROWS = [
+    [{"gene": "CYP2C19", "phenotype": "Indeterminate", "drugs": "drugs-2c19"},
+     {"gene": "CYP2D6", "phenotype": "Indeterminate", "drugs": "drugs-2d6"}],
+    [{"gene": "CYP2C19", "phenotype": "Normal Metabolizer", "drugs": "drugs-2c19"},
+     {"gene": "CYP2D6", "phenotype": "Intermediate Metabolizer", "drugs": "drugs-2d6"}],
+]
+
 _X_CALLS = ["X\t10000000\t.\tA\tG\t99\tPASS\t.\tGT:DP:GQ:AD\t0/1:30:99:15,15",
             "X\t20000000\t.\tA\tG\t99\tPASS\t.\tGT:DP:GQ:AD\t1/1:30:99:0,30"]
 _CONTIGS = {"1": 10_000_000, "X": 160_000_000, "Y": 60_000_000}
@@ -189,6 +197,8 @@ def _setup(root: Path) -> None:
             table.append({"category": cat, "gene": gene, "rsid": rs, "locus": "1:1 A>G",
                           "description": f"{gene.lower()}-note", "gt": call, "dp": depth, "status": status})
         pd.DataFrame(table).to_csv(rep / "targeted_markers.tsv", sep="\t", index=False)
+        # Section 3B reads the medication card (F-04); Step 7 calls a gene with a no-call marker Indeterminate
+        pd.DataFrame(_CARD_ROWS[i]).to_csv(rep / "pgx_medication_card.tsv", sep="\t", index=False)
         (rep / "carrier_screen_enriched.json").write_text(json.dumps({"buckets": {}}), encoding="utf-8")
 
 
@@ -211,10 +221,9 @@ def _check_summary(md: str) -> None:
     assert f"- **Samplea:** `Unresolved (rs429358={LOW_QUALITY}, rs7412=0/0 (REF))`" in md
     assert "- **Sampleb:** `ε3/ε3" in md
     assert "ε3/ε4" not in md
-    # 3B: a low-depth reference call is shown, as no call, not hidden as a reference
-    assert _row(md, "CYP2C19") == f"| **CYP2C19** | rs4244285 | `{LOW_DEPTH}` | `0/0 (REF)` | cyp2c19-note |"
-    assert _row(md, "CYP2D6") == f"| **CYP2D6** | rs1065852 | `{LOW_QUALITY}` | `0/1` | cyp2d6-note |"
-    assert "**SLCO1B1**" not in md  # both confirmed reference: still left out
+    # 3B: the card's phenotype (F-04), so a no-call marker reads as the card's Indeterminate, never as a genotype
+    assert _row(md, "CYP2C19") == "| **CYP2C19** | Indeterminate | Normal Metabolizer | drugs-2c19 |"
+    assert _row(md, "CYP2D6") == "| **CYP2D6** | Indeterminate | Intermediate Metabolizer | drugs-2d6 |"
     # 3C: no-calls name their reason; other calls keep their genotype text
     assert _row(md, "CFTR") == f"| Clinical | **CFTR** | rs113993960 | `{LOW_DEPTH}` | `{LOW_QUALITY}` | cftr-note |"
     assert _row(md, "HFE") == f"| Clinical | **HFE** | rs1800562 | `{LOW_QUALITY}` | `0/1` | hfe-note |"
