@@ -477,6 +477,7 @@ def test_step13_first_run_writes_snapshot_with_merged_inputs(s13, monkeypatch):
     assert _run(monkeypatch, step13, "--sample", "sampleA") == 0
     snap = load_snapshot(s13["snaps"] / f"{TODAY}.json")
     assert snap["schema_version"] == SCHEMA_VERSION and snap["run_date"] == TODAY
+    assert isinstance(snap["meta"].pop("versions"), dict)
     assert snap["meta"] == {"clinvar_date": "2026-11-01", "gencc_date": "2026-11-02", "acmg_sf_version": "v9",
                             "pharmcat_version": "9.9.9", "git_commit": "abc1234", "identity_qc": "PASS",
                             "pharmcat_failed": False, "run_failed": False}

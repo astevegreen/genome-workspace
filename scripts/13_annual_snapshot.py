@@ -30,6 +30,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from lib.genomics import get_reference_metadata, parse_info_str
 from lib.identity import bam_results_usable, load_identity_qc
+from lib.versions import collect_versions
 from lib.snapshot import (
     build_snapshot,
     clinvar_class,
@@ -240,6 +241,7 @@ def main() -> None:
             "acmg_sf_version": refs.get("acmg_sf_version", ""),
             "pharmcat_version": pharmcat_version(rep_dir),
             "git_commit": git_commit(),
+            "versions": collect_versions(REPO_ROOT, reference_dir=ref_dir),  # tool and data versions (W-23)
             # Step 11 renames the old result to .stale before it starts and removes that once it succeeds
             "pharmcat_failed": (rep_dir / "pharmcat_crosscheck.tsv.stale").exists(),
             "run_failed": args.run_failed,

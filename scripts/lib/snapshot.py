@@ -1,7 +1,7 @@
 """Annual run snapshots and the "what changed since last run" diff (Step 13).
 
 A snapshot is one JSON file per sample per annual run, in data/snapshots/<label>/<run_date>.json. It records:
-  - meta: run date, ClinVar / GenCC release dates, PharmCAT version, git commit, sample identity QC status
+  - meta: run date, ClinVar / GenCC release dates, PharmCAT version, git commit, tool and data versions (meta.versions, lib/versions.py), sample identity QC status
   - variants: every carried variant that ClinVar classed P, LP, P/LP, conflicting or VUS at the time, with its
     ClinVar VariationID, class, review status and stars, gene, condition, genotype and call QC
   - lof_rescues: Step 5's unreported ACMG loss-of-function candidates, or null when Step 5 could not assess them
