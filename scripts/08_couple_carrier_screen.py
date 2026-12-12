@@ -260,6 +260,43 @@ def _repeat_no_calls(eh: dict[str, Any]) -> str:
     return f"; no call (not assessed): {', '.join(loci)}" if loci else ""
 
 
+NOT_ASSESSED_HEADLINE = "Some sections could not be fully assessed (listed below), so no overall statement is made."
+
+
+def unassessed_sections(
+    male_lbl: str,
+    fem_lbl: str,
+    partner_rescue_rows: list[dict[str, Any]],
+    male_bam: dict[str, Any] | None,
+    fem_bam: dict[str, Any] | None,
+    extra: list[str] | None = None,
+) -> list[str]:
+    """Short names of the offspring-risk sections that were not fully assessed; any entry withholds the
+    summary headline. `extra` takes entries found elsewhere (e.g. variants the annotation service could
+    not score), so later checks only append to it."""
+    out: list[str] = []
+    for r in partner_rescue_rows:
+        if r.get("not_checked"):
+            out.append(f"Partner check: {r['gene']} in {r['checked_partner'].title()} ({r['not_checked']})")
+    for lbl, bam in ((male_lbl, male_bam), (fem_lbl, fem_bam)):
+        name = lbl.title()
+        if not bam:
+            out.append(f"Fragile X, SMA and repeat expansions: {name} (no BAM results)")
+            continue
+        if (bam.get("smn") or {}).get("status") != "OK":
+            out.append(f"SMA (SMN1/SMN2): {name} (not run)")
+        eh = bam.get("expansion_hunter") or {}
+        if eh.get("status") != "OK":
+            out.append(f"Fragile X and repeat expansions: {name} (not run)")
+            continue
+        if not eh.get("fmr1"):
+            out.append(f"Fragile X (FMR1): {name} (not called)")
+        loci = [r["locus"] for r in eh.get("no_call") or []]
+        if loci:
+            out.append(f"Repeat expansions: {name} (no call at {', '.join(loci)})")
+    return out + list(extra or [])
+
+
 def render_plain_language_summary(
     male_lbl: str,
     fem_lbl: str,
@@ -277,6 +314,7 @@ def render_plain_language_summary(
     male_bam: dict[str, Any] | None = None,
     fem_bam: dict[str, Any] | None = None,
     failed_runs: list[str] | None = None,
+    not_assessed_extra: list[str] | None = None,
 ) -> str:
     """Auto-generate a clear, jargon-light summary synced to the live pipeline outputs."""
     m_name, f_name = male_lbl.title(), fem_lbl.title()
@@ -315,7 +353,12 @@ def render_plain_language_summary(
         "",
     ]
 
-    if not shared_snv_matches and not maternal_x_snv and not maternal_mt_snv and not novel_acmg_lofs:
+    not_assessed = unassessed_sections(male_lbl, fem_lbl, partner_rescue_rows, male_bam, fem_bam, not_assessed_extra)
+    if not_assessed:
+        md.append(NOT_ASSESSED_HEADLINE)
+        md.append("")
+        md.extend(f"- {s}" for s in not_assessed)
+    elif not shared_snv_matches and not maternal_x_snv and not maternal_mt_snv and not novel_acmg_lofs:
         md.append(f"Overall, the comparison between {m_name}'s and {f_name}'s whole-genome sequences is **very reassuring for potential offspring**:")
     else:
         md.append(f"Summary of the joint comparison between {m_name}'s and {f_name}'s whole-genome sequences:")
@@ -564,6 +607,9 @@ def main() -> None:
 
     male_bam = _load_bam_summary(male_rep)
     fem_bam = _load_bam_summary(fem_rep)
+    # Sections not fully assessed beyond what unassessed_sections() reads from the rows and BAM results;
+    # a check that finds one appends a short name, and the plain summary then withholds its headline
+    not_assessed_extra: list[str] = []
 
     existing_json = out_dir / "couple_carrier_screen.json"
     if args.from_existing_json and not existing_json.exists():
@@ -1048,6 +1094,7 @@ def main() -> None:
         male_bam=male_bam,
         fem_bam=fem_bam,
         failed_runs=failed_runs,
+        not_assessed_extra=not_assessed_extra,
     )
     plain_path = out_dir / "plain_language_summary.md"
     plain_path.write_text(plain_md, encoding="utf-8")
