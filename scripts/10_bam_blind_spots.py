@@ -14,6 +14,9 @@ Runs specialized short-read alignment callers on data/alignments/<label>/*.{bam,
 Runs only after Step 3 (scripts/03_sample_identity_qc.py) has matched this alignment to the sample's VCF.
 
 Also upgrades results/reports/<label>/pgx_medication_card.{md,tsv} with Cyrius CYP2D6, T1K HLA and UGT1A1 TA-repeat calls.
+
+With the alignment link dangling (its drive unplugged), the report, TSVs, JSON and card are re-rendered from the
+cached caller outputs in data/processed/<label>/bam_callers/ and the stored JSON of that BAM run, dated with it.
 """
 
 from __future__ import annotations
@@ -247,12 +250,7 @@ def run_expansion_hunter(
         # Reuse the cached output only if it parses and was made with the sex asked for now (the X-linked
         # loci, FMR1 and AR among them, are genotyped differently for a male); otherwise re-run.
         raw = _load_json_dict(out_json)
-        wanted_sex = {"M": "male", "F": "female"}.get(sex)
-        cached_sex = str(((raw or {}).get("SampleParameters") or {}).get("Sex") or "").lower()
-        # The message names no sex value: logs carry no personal attributes
-        stale = "is unreadable" if raw is None else (
-            "was made with a different sex setting" if wanted_sex and cached_sex != wanted_sex else ""
-        )
+        stale = _eh_cache_problem(raw, sex)
         if stale:
             print(f"[{sample_label}] Cached ExpansionHunter output {stale}; re-running.")
             _set_aside(out_json)
@@ -274,7 +272,21 @@ def run_expansion_hunter(
             return {"status": "ERROR", "error": f"ExpansionHunter wrote an unreadable {out_json.name}"}
     else:
         print(f"[{sample_label}] Reusing existing ExpansionHunter output: {out_json}")
+    return parse_expansion_hunter(raw, sex, out_json)
 
+
+def _eh_cache_problem(raw: dict[str, Any] | None, sex: str) -> str:
+    """Why a cached ExpansionHunter output can't be reused ('' when it can): unreadable, or made for another sex."""
+    wanted_sex = {"M": "male", "F": "female"}.get(sex)
+    cached_sex = str(((raw or {}).get("SampleParameters") or {}).get("Sex") or "").lower()
+    # The message names no sex value: logs carry no personal attributes
+    return "is unreadable" if raw is None else (
+        "was made with a different sex setting" if wanted_sex and cached_sex != wanted_sex else ""
+    )
+
+
+def parse_expansion_hunter(raw: dict[str, Any], sex: str, out_json: Path) -> dict[str, Any]:
+    """Classify every locus of an ExpansionHunter output JSON against REPEAT_THRESHOLDS."""
     loci_rows: list[dict[str, Any]] = []
     flagged: list[dict[str, Any]] = []
     no_call: list[dict[str, Any]] = []
@@ -469,20 +481,25 @@ def run_cyrius(
     else:
         print(f"[{sample_label}] Reusing existing Cyrius output: {tsv_path}")
 
-    row: dict[str, Any] = {}
-    raw_json: dict[str, Any] = {}
     try:
-        with open(tsv_path, encoding="utf-8") as f:
-            reader = csv.DictReader(f, delimiter="\t")
-            row = next(reader, {})
-        if json_path.exists():
-            with open(json_path, encoding="utf-8") as f:
-                j = json.load(f)
-                if isinstance(j, dict) and j:
-                    raw_json = next(iter(j.values())) if "Genotype" not in j else j
+        return parse_cyrius_results(tsv_path, json_path)
     except (OSError, ValueError, csv.Error) as e:
         _set_aside(tsv_path, json_path)
         return {"status": "ERROR", "error": f"unreadable Cyrius output ({e}); it re-runs next time"}
+
+
+def parse_cyrius_results(tsv_path: Path, json_path: Path) -> dict[str, Any]:
+    """Parse Cyrius TSV + JSON outputs and interpret the CYP2D6 call; raises OSError/ValueError/csv.Error if unreadable."""
+    row: dict[str, Any] = {}
+    raw_json: dict[str, Any] = {}
+    with open(tsv_path, encoding="utf-8") as f:
+        reader = csv.DictReader(f, delimiter="\t")
+        row = next(reader, {})
+    if json_path.exists():
+        with open(json_path, encoding="utf-8") as f:
+            j = json.load(f)
+            if isinstance(j, dict) and j:
+                raw_json = next(iter(j.values())) if "Genotype" not in j else j
 
     gt = row.get("Genotype") or raw_json.get("Genotype")
     flt = row.get("Filter") or raw_json.get("Filter")
@@ -632,10 +649,15 @@ def run_t1k_hla(
         print(f"[{sample_label}] Reusing existing T1K output: {geno_tsv}")
 
     try:
-        parsed = parse_t1k_genotype(geno_tsv)
+        return t1k_result(geno_tsv)
     except (OSError, ValueError) as e:
         _set_aside(geno_tsv)
         return {"status": "ERROR", "error": f"unreadable T1K output ({e}); it re-runs next time"}
+
+
+def t1k_result(geno_tsv: Path) -> dict[str, Any]:
+    """Step 10's T1K result from a *_genotype.tsv; raises OSError/ValueError if unreadable."""
+    parsed = parse_t1k_genotype(geno_tsv)
     return {
         "status": "OK",
         "tool": "T1K (--preset hla-wgs)",
@@ -964,12 +986,37 @@ def render_bam_report(
     hla_res: dict[str, Any] | None = None,
     ugt_res: dict[str, Any] | None = None,
     identity_qc: dict[str, Any] | None = None,
+    rerender: dict[str, Any] | None = None,
 ) -> str:
+    """The Step 10 report. rerender, set when the alignment was not readable this run, holds the date of the BAM
+    run whose results are shown ('bam_run_date') and the payload keys taken as that run stored them ('stored')."""
     today = datetime.date.today().isoformat()
+    if rerender:
+        bam_date = rerender["bam_run_date"]
+        header = [
+            f"**Run Date:** {today} | **Alignment:** `{bam_path.name}` (not available in this run; "
+            f"results from the {bam_date} BAM run)",
+            "",
+            f"> **Alignment not available in this run.** These results are re-rendered from the cached caller "
+            f"outputs of the {bam_date} BAM run: the ExpansionHunter, SMNCopyNumberCaller, Cyrius and T1K outputs "
+            f"are re-read with the current code. Parts marked \"from the {bam_date} BAM run\" need the alignment "
+            "itself and are shown as that run stored them.",
+        ]
+    else:
+        header = [f"**Run Date:** {today} | **Alignment:** `{bam_path.name}`"]
+
+    def stored_note(key: str) -> list[str]:
+        """A line saying this section is shown as an earlier BAM run stored it (none in a normal run)."""
+        if not rerender or key not in rerender.get("stored", ()):
+            return []
+        why = ("this part needs the alignment" if key in BAM_ONLY_PAYLOAD_KEYS
+               else "no cached caller output to re-read")
+        return [f"_From the {rerender['bam_run_date']} BAM run: {why}, so it is shown as that run stored it._", ""]
+
     md = [
         f"# BAM-Based Blind-Spot & Read-Level Verification Report — {sample_label.title()}",
         "",
-        f"**Run Date:** {today} | **Alignment:** `{bam_path.name}`",
+        *header,
         "",
         identity_line(identity_qc) + " (details: `sample_identity_qc.md`)",
         "",
@@ -977,6 +1024,7 @@ def render_bam_report(
         "Confirm any actionable or reproductive finding via a CLIA-certified clinical laboratory before medical decisions.",
         "",
         "## 1. Spinal Muscular Atrophy (*SMN1* / *SMN2* Exon 7 & 2+0 Silent Carrier)",
+        *stored_note("smn"),
     ]
     if smn_res.get("status") == "OK":
         md.extend([
@@ -997,6 +1045,7 @@ def render_bam_report(
     md.extend([
         "",
         "## 2. Full *CYP2D6* Star-Allele, CNV & *CYP2D7* Hybrid Calling (Cyrius)",
+        *stored_note("cyrius_cyp2d6"),
     ])
     if cyrius_res.get("status") == "OK":
         md.extend([
@@ -1015,6 +1064,7 @@ def render_bam_report(
     md.extend([
         "",
         "## 3. Repeat Expansions (*FMR1* Fragile X & Neurogenetic Loci — ExpansionHunter)",
+        *stored_note("expansion_hunter"),
     ])
     if eh_res.get("status") == "OK":
         md.append(
@@ -1046,6 +1096,7 @@ def render_bam_report(
     md.extend([
         "",
         "## 4. BAM Read-Level Verification of Coding-Exon CNV/SV Calls",
+        *stored_note("sv_verification"),
     ])
     if sv_rows:
         md.extend([
@@ -1065,6 +1116,7 @@ def render_bam_report(
     md.extend([
         "",
         "## 5. BAM Read-Backed Phasing (Candidate Compound Heterozygotes)",
+        *stored_note("phasing_checks"),
     ])
     if phasing_rows:
         md.extend([
@@ -1082,6 +1134,7 @@ def render_bam_report(
     md.extend([
         "",
         "## 6. HLA Typing & CPIC Drug-Hypersensitivity Alleles (T1K)",
+        *stored_note("hla_t1k"),
     ])
     hla_res = hla_res or {"status": "NOT_RUN"}
     if hla_res.get("status") == "OK":
@@ -1130,6 +1183,7 @@ def render_bam_report(
         md.append("_Unavailable: needs T1K HLA typing (section 6)._")
 
     md.extend(["", "## 8. *UGT1A1* Promoter TA Repeat (\\*28, rs3064744)", ""])
+    md.extend(stored_note("ugt1a1_ta_repeat"))
     md.extend(render_ugt1a1_section(ugt_res))
     return "\n".join(md) + "\n"
 
@@ -1204,6 +1258,191 @@ def reset_caller_cache_if_alignment_changed(work_dir: Path, bam_path: Path, samp
     stamp.write_text(json.dumps(current) + "\n", encoding="utf-8")
 
 
+# Payload keys whose results need the alignment itself (no caller output is cached for them): with the alignment
+# unreadable they come from the stored bam_blind_spots.json of the earlier BAM run.
+BAM_ONLY_PAYLOAD_KEYS: tuple[str, ...] = ("sv_verification", "phasing_checks", "ugt1a1_ta_repeat")
+
+
+def cached_caller_outputs(work_dir: Path, sample_label: str) -> dict[str, Path]:
+    """The caller outputs a BAM run left in work_dir, by payload key (only those that exist)."""
+    paths = {
+        "expansion_hunter": work_dir / "expansion_hunter" / f"{sample_label}.json",
+        "smn": work_dir / "smn_caller" / f"{sample_label}.tsv",
+        "cyrius_cyp2d6": work_dir / "cyrius" / f"{sample_label}.tsv",
+        "hla_t1k": work_dir / "t1k" / f"{sample_label}_genotype.tsv",
+    }
+    return {key: p for key, p in paths.items() if p.is_file()}
+
+
+def _iso_date(value: Any) -> str | None:
+    """value if it is a YYYY-MM-DD date, else None."""
+    try:
+        return datetime.date.fromisoformat(str(value)).isoformat()
+    except ValueError:
+        return None
+
+
+def offline_rerender_inputs(
+    work_dir: Path, rep_dir: Path, bam_path: Path, sample_label: str
+) -> tuple[dict[str, Any] | None, str]:
+    """What a re-render without the alignment needs, or (None, why not).
+
+    It needs cached caller outputs made from this alignment link's target, and the stored bam_blind_spots.json of
+    that BAM run: the parts that need the alignment itself, and the run's date, come from it.
+    """
+    outputs = cached_caller_outputs(work_dir, sample_label)
+    if not outputs:
+        return None, "no cached caller outputs to re-render from"
+    # No stamp: outputs from before the stamp existed, which a BAM run would also reuse. An unreadable one counts
+    # as a different file, as it does there.
+    stamp_path = work_dir / "alignment.json"
+    if stamp_path.exists() and (_load_json_dict(stamp_path) or {}).get("alignment_target") != os.path.realpath(bam_path):
+        return None, "the cached caller outputs were made from a different alignment file"
+    stored = _load_json_dict(rep_dir / "bam_blind_spots.json")
+    if stored is None:
+        return None, "no readable bam_blind_spots.json from an earlier BAM run"
+    if stored.get("alignment_file") not in (None, bam_path.name):
+        return None, "the stored BAM results are from a different alignment file"
+    # The date of the BAM run is the one its JSON records (a re-render keeps it as bam_run_date). It is written by
+    # the same run as the results it dates; the stamp's mtime is only a fallback, as copying or restoring the
+    # folder changes it and a crashed run rewrites the stamp without writing results.
+    bam_run_date = _iso_date(stored.get("bam_run_date") or stored.get("run_date"))
+    if bam_run_date is None and (work_dir / "alignment.json").exists():
+        mtime = (work_dir / "alignment.json").stat().st_mtime
+        bam_run_date = datetime.date.fromtimestamp(mtime).isoformat()
+    if bam_run_date is None:
+        return None, "the date of the earlier BAM run is not recorded"
+    verified, why = bam_verified(rep_dir, bam_path)
+    if not verified:
+        return None, f"its BAM results can't be re-rendered: {why}"
+    return {"outputs": outputs, "stored": stored, "bam_run_date": bam_run_date}, ""
+
+
+def reparse_cached_callers(outputs: dict[str, Path], sex: str) -> dict[str, dict[str, Any]]:
+    """Re-read cached caller outputs with the current parsing and classification code, by payload key.
+
+    Nothing is set aside here: with no alignment the callers can't re-run, and the next BAM run handles it.
+    """
+    results: dict[str, dict[str, Any]] = {}
+    eh_json = outputs.get("expansion_hunter")
+    if eh_json:
+        raw = _load_json_dict(eh_json)
+        problem = _eh_cache_problem(raw, sex)
+        results["expansion_hunter"] = (
+            {"status": "STALE_CACHE", "error": f"cached ExpansionHunter output {problem}; it re-runs with the alignment"}
+            if problem else parse_expansion_hunter(raw, sex, eh_json)
+        )
+    smn_tsv = outputs.get("smn")
+    if smn_tsv:
+        try:
+            results["smn"] = parse_smn_results(smn_tsv, smn_tsv.with_suffix(".json"))
+        except (OSError, ValueError, csv.Error) as e:
+            results["smn"] = {"status": "ERROR", "error": f"unreadable cached SMNCopyNumberCaller output ({e})"}
+    cyp_tsv = outputs.get("cyrius_cyp2d6")
+    if cyp_tsv:
+        try:
+            results["cyrius_cyp2d6"] = parse_cyrius_results(cyp_tsv, cyp_tsv.with_suffix(".json"))
+        except (OSError, ValueError, csv.Error) as e:
+            results["cyrius_cyp2d6"] = {"status": "ERROR", "error": f"unreadable cached Cyrius output ({e})"}
+    t1k_tsv = outputs.get("hla_t1k")
+    if t1k_tsv:
+        try:
+            results["hla_t1k"] = t1k_result(t1k_tsv)
+        except (OSError, ValueError) as e:
+            results["hla_t1k"] = {"status": "ERROR", "error": f"unreadable cached T1K output ({e})"}
+    return results
+
+
+def write_step10_outputs(
+    sample_label: str,
+    rep_dir: Path,
+    bam_path: Path,
+    payload: dict[str, Any],
+    identity_qc: dict[str, Any] | None,
+    rerender: dict[str, Any] | None = None,
+) -> None:
+    """Write bam_blind_spots.json, its TSVs and report, and refresh the PGx card, from one payload."""
+    eh_res = payload["expansion_hunter"]
+    hla_res = payload["hla_t1k"]
+    rep_dir.mkdir(parents=True, exist_ok=True)
+    out_json = rep_dir / "bam_blind_spots.json"
+    out_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    # A table with no rows this run is deleted, so last run's copy can't sit beside a report saying "Unavailable"
+    for name, rows in (
+        ("bam_repeat_expansions.tsv", eh_res.get("loci") if eh_res.get("status") == "OK" else None),
+        ("bam_sv_verification.tsv", payload["sv_verification"]),
+        ("hla_disease_associations.tsv", payload["hla_associations"]),
+    ):
+        if rows:
+            pd.DataFrame(rows).to_csv(rep_dir / name, sep="\t", index=False)
+        else:
+            (rep_dir / name).unlink(missing_ok=True)
+
+    report_md = render_bam_report(
+        sample_label, bam_path, eh_res, payload["smn"], payload["cyrius_cyp2d6"], payload["sv_verification"],
+        payload["phasing_checks"], hla_res, payload["ugt1a1_ta_repeat"], identity_qc, rerender=rerender,
+    )
+    out_md = rep_dir / "bam_blind_spots_report.md"
+    out_md.write_text(report_md, encoding="utf-8")
+    print(f"[{sample_label}] BAM blind-spot report written to {out_md}")
+
+    refresh_pgx_card_with_bam(
+        sample_label, rep_dir, payload["cyrius_cyp2d6"], hla_res, payload["sex"], payload["ugt1a1_ta_repeat"]
+    )
+
+
+def rerender_from_cache(
+    sample_label: str, bam_path: Path, rep_dir: Path, inputs: dict[str, Any]
+) -> None:
+    """With the alignment unreadable: re-parse the cached caller outputs, take the alignment-only parts from the
+    stored JSON of that BAM run, and re-render the report, TSVs, JSON and PGx card, dated with that run."""
+    stored: dict[str, Any] = inputs["stored"]
+    bam_run_date: str = inputs["bam_run_date"]
+    sex = get_sample_sex(sample_label)
+    print(f"[{sample_label}] Re-rendering Step 10 from the cached caller outputs of the {bam_run_date} BAM run...")
+    reparsed = reparse_cached_callers(inputs["outputs"], sex)
+
+    from_stored: list[str] = []
+
+    def stored_result(key: str, empty: Any) -> Any:
+        from_stored.append(key)
+        value = stored.get(key)
+        return value if isinstance(value, type(empty)) else empty
+
+    results: dict[str, Any] = {}
+    for key in ("expansion_hunter", "smn", "cyrius_cyp2d6", "hla_t1k"):
+        results[key] = reparsed[key] if key in reparsed else stored_result(
+            key, {"status": "NOT_RUN", "error": "no cached caller output and none stored"})
+    sv_rows = stored_result("sv_verification", [])
+    phasing_rows = stored_result("phasing_checks", [])
+    ugt_res = stored_result("ugt1a1_ta_repeat", {"status": "NOT_RUN", "error": "none stored"})
+
+    identity_qc = load_identity_qc(rep_dir)
+    payload = {
+        "sample": sample_label,
+        "run_date": datetime.date.today().isoformat(),
+        "alignment_file": bam_path.name,
+        "sex": sex,
+        "has_chr_contigs": stored.get("has_chr_contigs"),
+        "expansion_hunter": results["expansion_hunter"],
+        "smn": results["smn"],
+        "cyrius_cyp2d6": results["cyrius_cyp2d6"],
+        "hla_t1k": results["hla_t1k"],
+        "hla_associations": interpret_hla_associations(results["hla_t1k"]),
+        "ugt1a1_ta_repeat": ugt_res,
+        "identity_qc": {k: (identity_qc or {}).get(k) for k in ("status", "summary", "run_date")},
+        "sv_verification": sv_rows,
+        "phasing_checks": phasing_rows,
+        "bam_run_date": bam_run_date,
+        "rerendered_from_cache": True,
+    }
+    write_step10_outputs(
+        sample_label, rep_dir, bam_path, payload, identity_qc,
+        rerender={"bam_run_date": bam_run_date, "stored": from_stored},
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run BAM-based blind-spot callers and read-level verification")
     parser.add_argument("--sample", required=True, help="Sample label from config/samples.tsv")
@@ -1220,17 +1459,23 @@ def main() -> None:
     if not bam_path:
         print(f"[{sample_label}] No BAM/CRAM found in data/alignments/{sample_label}/ — skipping Step 10.")
         return
-    if not bam_path.exists():
-        # Broken symlink (e.g. external drive holding the BAM is not mounted): keep the previous
-        # bam_blind_spots.json/report untouched rather than failing the whole annual run.
-        print(
-            f"[{sample_label}] Alignment link {bam_path.name} points to a missing file "
-            f"({os.path.realpath(bam_path)}); is its drive mounted? Skipping Step 10 and keeping previous BAM results."
-        )
-        return
 
     rep_dir = REPO_ROOT / "results" / "reports" / sample_label
     work_dir = REPO_ROOT / "data" / "processed" / sample_label / "bam_callers"
+    if not bam_path.exists():
+        # Broken symlink (e.g. external drive holding the BAM is not mounted): re-render the report from the
+        # cached caller outputs, so it carries the current code's wording; without them keep the previous results.
+        print(
+            f"[{sample_label}] Alignment link {bam_path.name} points to a missing file "
+            f"({os.path.realpath(bam_path)}); is its drive mounted?"
+        )
+        inputs, why = offline_rerender_inputs(work_dir, rep_dir, bam_path, sample_label)
+        if inputs is None:
+            print(f"[{sample_label}] {why[:1].upper() + why[1:]}: skipping Step 10 and keeping previous BAM results.")
+            return
+        rerender_from_cache(sample_label, bam_path, rep_dir, inputs)
+        return
+
     verified, why = bam_verified(rep_dir, bam_path)
     if not verified:
         print(
@@ -1259,9 +1504,10 @@ def main() -> None:
     print(f"[{sample_label}] Checking read-backed phasing for candidate compound hets...")
     phasing_rows = check_candidate_phasing(bam_path, rep_dir, has_chr, fasta_path)
 
+    today = datetime.date.today().isoformat()
     payload = {
         "sample": sample_label,
-        "run_date": datetime.date.today().isoformat(),
+        "run_date": today,
         "alignment_file": bam_path.name,
         "sex": sex,
         "has_chr_contigs": has_chr,
@@ -1274,29 +1520,11 @@ def main() -> None:
         "identity_qc": {k: (identity_qc or {}).get(k) for k in ("status", "summary", "run_date")},
         "sv_verification": sv_rows,
         "phasing_checks": phasing_rows,
+        # Same keys as a re-render without the alignment: the BAM was read today
+        "bam_run_date": today,
+        "rerendered_from_cache": False,
     }
-    out_json = rep_dir / "bam_blind_spots.json"
-    out_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-
-    # A table with no rows this run is deleted, so last run's copy can't sit beside a report saying "Unavailable"
-    for name, rows in (
-        ("bam_repeat_expansions.tsv", eh_res.get("loci") if eh_res.get("status") == "OK" else None),
-        ("bam_sv_verification.tsv", sv_rows),
-        ("hla_disease_associations.tsv", payload["hla_associations"]),
-    ):
-        if rows:
-            pd.DataFrame(rows).to_csv(rep_dir / name, sep="\t", index=False)
-        else:
-            (rep_dir / name).unlink(missing_ok=True)
-
-    report_md = render_bam_report(
-        sample_label, bam_path, eh_res, smn_res, cyrius_res, sv_rows, phasing_rows, hla_res, ugt_res, identity_qc
-    )
-    out_md = rep_dir / "bam_blind_spots_report.md"
-    out_md.write_text(report_md, encoding="utf-8")
-    print(f"[{sample_label}] BAM blind-spot report written to {out_md}")
-
-    refresh_pgx_card_with_bam(sample_label, rep_dir, cyrius_res, hla_res, sex, ugt_res)
+    write_step10_outputs(sample_label, rep_dir, bam_path, payload, identity_qc)
 
 
 if __name__ == "__main__":
