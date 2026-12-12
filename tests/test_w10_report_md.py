@@ -242,8 +242,8 @@ def test_step5_tables_keep_their_columns(pipe_repo: Path) -> None:
     assert "p.Syn1Ter\\|p.Syn1Alt" in male  # HGVS
     female = _report(pipe_repo, FEMALE, "carrier_screening_report.md")
     _assert_rows_keep_columns(female, {"": "Synthetic cancer one; Synthetic cancer two"})
-    # the BA1-common record lands in the filtered table, which has one extra column
-    assert any("GENEBA" in c[0] and len(c) == 10 for _h, _hd, c in _table_rows(female))
+    # the BA1-common record lands in the filtered table, which has one extra column (11 cells with the ClinVar ID column)
+    assert any("GENEBA" in c[0] and len(c) == 11 for _h, _hd, c in _table_rows(female))
 
 
 def test_step7_drug_and_risk_tables_keep_their_columns(pipe_repo: Path) -> None:
