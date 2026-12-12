@@ -27,16 +27,36 @@ THREADS="${THREADS:-4}"
 PRIMARY_CHROMS="1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,X,Y,MT"
 
 # Download to <out>.part and rename only once complete and verified, so a broken download never replaces a good file
-# or passes for one on the next run. A .gz must also pass its own checksum.
+# or passes for one on the next run. A .gz must also pass its own checksum. An optional third argument names a
+# function that must accept the downloaded .part file (it prints the reason and returns non-zero to reject it).
 fetch() {
-  local url="$1" out="$2"
+  local url="$1" out="$2" check="${3:-}"
   curl -fL --retry 3 -o "${out}.part" "${url}"
   if [[ ! -s "${out}.part" ]] || { [[ "${out}" == *.gz ]] && ! gzip -t "${out}.part"; }; then
     echo "ERROR: incomplete or damaged download: ${url}" >&2
     rm -f "${out}.part"
     exit 1
   fi
+  if [[ -n "${check}" ]] && ! "${check}" "${out}.part"; then
+    echo "ERROR: downloaded file rejected: ${url}" >&2
+    rm -f "${out}.part"
+    exit 1
+  fi
   mv -f "${out}.part" "${out}"
+}
+
+# The columns scripts/lib/genomics.py (GENCC_REQUIRED_COLUMNS) reads from the GenCC TSV. Same rule as
+# gencc_file_problem: BOM and quotes stripped, tab-separated header on the first line.
+GENCC_REQUIRED_COLUMNS="gene_symbol classification_title moi_title"
+check_gencc_header() {
+  local file="$1" col header
+  header="$(head -n 1 "${file}" | sed 's/^\xef\xbb\xbf//' | tr -d '\r"')"
+  for col in ${GENCC_REQUIRED_COLUMNS}; do
+    if ! printf '%s\n' "${header}" | tr '\t' '\n' | grep -qxF -- "${col}"; then
+      echo "ERROR: GenCC download header lacks column ${col}; the export format may have changed or the download is not the TSV" >&2
+      return 1
+    fi
+  done
 }
 
 # Optional custom clinical VCF from config/paths.env if present
@@ -185,7 +205,7 @@ GENCC_URL="https://search.thegencc.org/download/action/submissions-export-tsv"
 GENCC_TSV="${REFERENCE_DIR}/gencc_submissions.tsv"
 if [[ "${REFRESH}" -eq 1 || ! -s "${GENCC_TSV}" ]]; then
   echo "[4/4] Fetching latest GenCC Gene-Disease & Mode of Inheritance table..."
-  fetch "${GENCC_URL}" "${GENCC_TSV}"
+  fetch "${GENCC_URL}" "${GENCC_TSV}" check_gencc_header
   echo "[4/4] GenCC ready: $(wc -l < "${GENCC_TSV}") lines"
 else
   echo "[4/4] GenCC ready: ${GENCC_TSV} ($(wc -l < "${GENCC_TSV}") lines)"
@@ -194,18 +214,24 @@ fi
 # Optional custom clinical VCF normalization
 if [[ -n "${CUSTOM_CLINICAL_VCF:-}" && -f "${CUSTOM_CLINICAL_VCF}" ]]; then
   CUSTOM_NORM="${REFERENCE_DIR}/custom_clinical.norm.vcf.gz"
+  CUSTOM_TMP="${CUSTOM_NORM}.tmp.vcf.gz"
+  rm -f "${CUSTOM_TMP}" "${CUSTOM_TMP}.tbi"
+  trap 'rm -f "${CUSTOM_TMP}" "${CUSTOM_TMP}.tbi"' EXIT
   echo "[Custom] Normalizing ${CUSTOM_CLINICAL_VCF} -> ${CUSTOM_NORM}"
   # awk reads to the end: exiting early could kill bcftools with SIGPIPE and, under pipefail, the whole script
   HAS_CHR="$(bcftools index -s "${CUSTOM_CLINICAL_VCF}" | awk '$1 ~ /^chr/ {found = 1} END {if (found) print "yes"}')"
   if [[ "${HAS_CHR}" == "yes" ]]; then
     bcftools annotate --threads "${THREADS}" --rename-chrs "${CHR_MAP}" -Ou "${CUSTOM_CLINICAL_VCF}" \
       | bcftools view --threads "${THREADS}" -Ou \
-      | bcftools norm --threads "${THREADS}" -m -any -f "${FASTA_BGZ}" -c w -Oz -o "${CUSTOM_NORM}"
+      | bcftools norm --threads "${THREADS}" -m -any -f "${FASTA_BGZ}" -c w -Oz -o "${CUSTOM_TMP}"
   else
     bcftools view --threads "${THREADS}" -r "${PRIMARY_CHROMS}" -Ou "${CUSTOM_CLINICAL_VCF}" \
-      | bcftools norm --threads "${THREADS}" -m -any -f "${FASTA_BGZ}" -c w -Oz -o "${CUSTOM_NORM}"
+      | bcftools norm --threads "${THREADS}" -m -any -f "${FASTA_BGZ}" -c w -Oz -o "${CUSTOM_TMP}"
   fi
-  tabix -f -p vcf "${CUSTOM_NORM}"
+  tabix -f -p vcf "${CUSTOM_TMP}"
+  # Both files move into place only now; a failure above (set -e) leaves only the .tmp names, never a truncated final file
+  mv -f "${CUSTOM_TMP}.tbi" "${CUSTOM_NORM}.tbi"
+  mv -f "${CUSTOM_TMP}" "${CUSTOM_NORM}"
 fi
 
 echo "Reference setup complete."
