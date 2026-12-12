@@ -245,18 +245,21 @@ def test_pabpn1_thresholds_are_in_expansion_hunter_gcg_units(step10) -> None:
 
 def test_expansion_hunter_pabpn1_rows_at_gcg_6_and_7(step10, eh_setup, monkeypatch) -> None:
     bam, fasta, work = eh_setup
-    genotype = {"gt": ""}
+    payloads = {
+        "6_6": _eh_json({"PABPN1": _eh_locus("PABPN1", "6/6", unit="GCG")}, sex="Female"),
+        "6_7": _eh_json({"PABPN1": _eh_locus("PABPN1", "6/7", unit="GCG")}, sex="Female"),
+    }
 
     def fake_run(cmd, **kw):
-        raw = _eh_json({"PABPN1": _eh_locus("PABPN1", genotype["gt"], unit="GCG")}, sex="Female")
-        Path(_arg(cmd, "--output-prefix") + ".json").write_text(json.dumps(raw), encoding="utf-8")
+        prefix = _arg(cmd, "--output-prefix")
+        raw = payloads[Path(prefix).parent.parent.name]  # work/<key>/expansion_hunter/s
+        Path(prefix + ".json").write_text(json.dumps(raw), encoding="utf-8")
         return _done(cmd)
 
     monkeypatch.setattr(step10.subprocess, "run", fake_run)
     results = {}
-    for gt in ("6/6", "6/7"):  # reference-length pair, then one allele a single GCG longer
-        genotype["gt"] = gt
-        results[gt] = step10.run_expansion_hunter(bam, fasta, "F", work / gt.replace("/", "_"), "s", 1, has_chr=False)
+    for key in ("6_6", "6_7"):  # reference-length pair, then one allele a single GCG longer
+        results[key.replace("_", "/")] = step10.run_expansion_hunter(bam, fasta, "F", work / key, "s", 1, has_chr=False)
 
     normal = results["6/6"]["loci"][0]
     assert normal["classification"] == "NORMAL" and normal["max_repeat"] == 6 and results["6/6"]["n_flagged"] == 0
