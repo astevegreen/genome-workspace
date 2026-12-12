@@ -206,7 +206,7 @@ def test_snapshot_round_trip_and_schema_check(tmp_path, pair):
     write_snapshot(p, new)
     assert b"\r\n" not in p.read_bytes()
     assert load_snapshot(p) == new
-    bad = dict(new, schema_version=SCHEMA_VERSION + 1)
+    bad = dict(new, schema_version=SCHEMA_VERSION + 2)  # 2 is readable since W-22
     write_snapshot(tmp_path / "bad.json", bad)
     with pytest.raises(ValueError, match="schema"):
         load_snapshot(tmp_path / "bad.json")
