@@ -266,7 +266,7 @@ def test_render_variant_table_row_formatting() -> None:
     assert "`1:1000 AAAAAAAA..>G..`" in lines[4]
     assert "API error" in lines[4]
     cond = lines[4].rstrip(" |").rsplit("| ", 1)[1]
-    assert len(cond) == 80 and cond.endswith("...")
+    assert cond == "Synthetic " + "x" * 100 + " (+1 more)" and "..." not in cond
 
 
 def test_render_variant_table_clinvar_id_column() -> None:

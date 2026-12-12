@@ -41,6 +41,8 @@ step4 = t5.step5._step4
 step5 = t5.step5
 step7 = t7.step7
 
+from lib import report_md  # noqa: E402
+
 
 # ---------------------------------------------------------------- DEC-4
 
@@ -70,8 +72,25 @@ def test_qc_cell_prints_dash_for_missing_values() -> None:
     assert step5.qc_triplet({"dp": 30, "gq": None, "ab": float("nan")}) == "30/-/-"
 
 
-@pytest.mark.parametrize("cell", [step5.condition_cell, step7.condition_cell])
-def test_condition_cell_keeps_names_whole(cell) -> None:
+def test_steps_5_and_7_use_the_shared_helpers() -> None:
+    assert step5.condition_cell is report_md.condition_cell is step7.condition_cell
+    assert step5.qc_triplet is report_md.qc_triplet is step7.qc_triplet
+    # Step 7 reads its rows from a TSV, where a missing value is a blank cell
+    assert report_md.qc_triplet({"dp": "30", "gq": "99", "ab": ""}) == "30/99/-"
+
+
+def test_condition_cell_keeps_an_overlong_name_whole() -> None:
+    long_name = "Synthetic_" + "y" * 120
+    assert report_md.condition_cell(long_name) == "Synthetic " + "y" * 120
+    assert report_md.condition_cell(long_name + "|Other") == "Synthetic " + "y" * 120 + " (+1 more)"
+    assert report_md.condition_cell("") == ""
+
+
+@pytest.mark.parametrize("limit", [80, 90])
+def test_condition_cell_keeps_names_whole(limit: int) -> None:
+    def cell(v: str) -> str:
+        return report_md.condition_cell(v, limit=limit)
+
     assert cell("Synthetic_disorder_A|Synthetic_disorder_B") == "Synthetic disorder A; Synthetic disorder B"
     names = [f"Synthetic_disorder_{c}_with_a_long_name" for c in "ABCDE"]
     out = cell("|".join(names))

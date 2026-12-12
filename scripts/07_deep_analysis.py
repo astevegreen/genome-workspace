@@ -58,7 +58,7 @@ from lib.pgx import (
     interpret_pgx_profile,
     render_pgx_medication_card,
 )
-from lib.report_md import md_cell
+from lib.report_md import condition_cell, md_cell, qc_triplet
 from lib.identity import IDENTITY_FAILED_PREFIX as IDENTITY_FAILED_PREFIX  # re-exported for the tests
 from lib.versions import report_heading
 
@@ -455,27 +455,6 @@ def summarize_risk_and_drug(risk_tsv: Path) -> tuple[pd.DataFrame, pd.DataFrame]
 RISK_TABLE_MAX_ROWS = 30
 
 
-def condition_cell(clndn: Any, limit: int = 90) -> str:
-    """ClinVar condition names for a table cell, joined with "; ", as Step 5 renders them.
-
-    Names are kept whole (REP-24): when they do not all fit in `limit` characters, the names that fit are shown and
-    the cell ends with "(+N more)". Only a first name that is itself longer than the limit is still cut, with "...".
-    """
-    names = [n.replace("_", " ").strip() for n in str(clndn or "").split("|")]
-    names = [n for n in names if n]
-    full = "; ".join(names)
-    if len(full) <= limit:
-        return full
-    if len(names[0]) > limit:
-        return full[: limit - 3] + "..."
-    shown = [names[0]]
-    for n in names[1:]:
-        if len("; ".join(shown + [n])) > limit:
-            break
-        shown.append(n)
-    return f"{'; '.join(shown)} (+{len(names) - len(shown)} more)"
-
-
 def table_rows_note(shown: int, total: int, tsv_name: str, empty_text: str = "_None._") -> list[str]:
     """The line under a capped table (REP-23): why it is empty, or how many rows were cut and where the rest are."""
     if total == 0:
@@ -665,10 +644,10 @@ def main() -> None:
             "|---|---|---|---|---:|---|",
         ])
     for _, r in drug_shown.iterrows():
-        cond = condition_cell(r.get("clndn", ""))
+        cond = condition_cell(r.get("clndn", ""), limit=90)
         md.append(
             f"| **{r.get('gene') or '.'}** | {r.get('rsid') or '.'} | `{r.get('gt') or '.'}` | "
-            f"{r.get('qc_tier')} ({r.get('dp')}/{r.get('gq')}/{r.get('ab')}) | {r['clinvar_stars_num']}★ | {md_cell(cond)} |"
+            f"{r.get('qc_tier')} ({qc_triplet(r)}) | {r['clinvar_stars_num']}★ | {md_cell(cond)} |"
         )
 
     md.extend(table_rows_note(len(drug_shown), len(drug_df), "snp_indel_risk_or_drug.tsv"))
@@ -687,7 +666,7 @@ def main() -> None:
             "|---|---|---|---|---:|---|",
         ])
     for _, r in risk_shown.iterrows():
-        cond = condition_cell(r.get("clndn", ""))
+        cond = condition_cell(r.get("clndn", ""), limit=90)
         md.append(
             f"| **{r.get('gene') or '.'}** | {r.get('rsid') or '.'} | `{r.get('gt') or '.'}` | "
             f"{md_cell(r.get('clnsig', ''))} | {r['clinvar_stars_num']}★ | {md_cell(cond)} |"

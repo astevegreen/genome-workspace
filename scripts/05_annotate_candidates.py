@@ -33,7 +33,7 @@ from lib.genomics import (
 )
 from lib.identity import IDENTITY_FAILED_PREFIX as IDENTITY_FAILED_PREFIX  # re-exported for the tests
 from lib.identity import bam_results_usable
-from lib.report_md import md_cell
+from lib.report_md import condition_cell, md_cell, qc_triplet
 from lib.versions import report_heading
 
 REPO_ROOT = SCRIPT_DIR.parent
@@ -303,39 +303,6 @@ def restratify_comphet(buckets: dict[str, list[dict[str, Any]]]) -> list[str]:
         kept = [r for r in buckets.get(b, []) if r["variant_id"] not in demoted]
         buckets[b] = sorted(kept + rerouted[b], key=_step4.bucket_sort_key)
     return sorted(demoted)
-
-
-def qc_value(v: Any) -> str:
-    """One DP, GQ or AB value for a QC cell: "-" when the call has none, never "None" (REP-24)."""
-    if v is None or (isinstance(v, float) and v != v):
-        return "-"
-    return str(v)
-
-
-def qc_triplet(r: dict[str, Any]) -> str:
-    """The DP/GQ/AB part of a QC cell."""
-    return "/".join(qc_value(r.get(k)) for k in ("dp", "gq", "ab"))
-
-
-def condition_cell(clndn: Any, limit: int = 80) -> str:
-    """ClinVar condition names for a table cell, joined with "; ".
-
-    Names are kept whole (REP-24): when they do not all fit in `limit` characters, the names that fit are shown and
-    the cell ends with "(+N more)". Only a first name that is itself longer than the limit is still cut, with "...".
-    """
-    names = [n.replace("_", " ").strip() for n in str(clndn or "").split("|")]
-    names = [n for n in names if n]
-    full = "; ".join(names)
-    if len(full) <= limit:
-        return full
-    if len(names[0]) > limit:
-        return full[: limit - 3] + "..."
-    shown = [names[0]]
-    for n in names[1:]:
-        if len("; ".join(shown + [n])) > limit:
-            break
-        shown.append(n)
-    return f"{'; '.join(shown)} (+{len(names) - len(shown)} more)"
 
 
 def render_variant_table(rows: list[dict[str, Any]], include_filter_reason: bool = False) -> str:

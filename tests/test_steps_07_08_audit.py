@@ -148,7 +148,7 @@ def test_step7_risk_and_drug_tables_print_blank_cells_not_nan(
     md = (reports / "deep_dive_report.md").read_text(encoding="utf-8")
     sections = md.split("## 4. ClinVar Drug-Response Hits", 1)[1]
     assert "nan" not in sections
-    assert "| **.** | rs1 | `0/1` | HIGH (30/99/) | 2★ |  |" in sections
+    assert "| **.** | rs1 | `0/1` | HIGH (30/99/-) | 2★ |  |" in sections
     assert "| **GENEB** | . | `0/1` | risk_factor | 1★ |  |" in sections
 
 
