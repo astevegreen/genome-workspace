@@ -319,6 +319,7 @@ def test_run_status_records_skipped_step_9_and_failed_step_12_and_sets_the_old_p
     assert steps["step_12"]["state"] == "failed"
     assert [steps[k]["state"] for k in ("step_03", "step_04", "step_05", "step_07", "step_11")] == ["ok"] * 5
     assert _status(tree)["exit_code"] == 0 and _status(tree)["run_date"]
+    assert isinstance(_status(tree)["started_at"], int) and _status(tree)["started_at"] > 1_700_000_000
     assert not (rep / "polygenic_risk_report.md").exists() and not (rep / "polygenic_risk_report.pdf").exists()
     assert (rep / "other_report.md").exists()
     assert (sup / "polygenic_risk_report.pdf").read_text(encoding="utf-8") == "old synthetic pdf"
