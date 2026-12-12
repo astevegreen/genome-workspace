@@ -56,6 +56,14 @@ _CATEGORY_PRIORITY = {"PLP": 3, "CONFLICTING_PLP": 2, "RISK_OR_DRUG": 1}
 COMPHET_QC_TIERS = frozenset({"HIGH", "MODERATE"})
 _QC_TIER_RANK = {"HIGH": 0, "MODERATE": 1, "LOW_CONFIDENCE": 2}
 
+# Genotype quality a call needs; a call with no GQ counts as below it. Step 5's LoF scan uses the same rule (DEC-4)
+MIN_GQ = 20
+
+
+def gq_below_min(gq: Any) -> bool:
+    """True when a call's GQ is missing or below MIN_GQ."""
+    return gq is None or gq < MIN_GQ
+
 
 def evaluate_personal_call(rec: pysam.VariantRecord, alt_idx: int | None = None) -> dict[str, Any]:
     """Compute zygosity, depth/GQ/allele-balance metrics, and transparent QC tier.
@@ -104,8 +112,8 @@ def evaluate_personal_call(rec: pysam.VariantRecord, alt_idx: int | None = None)
     min_dp = 6 if zygosity == "HEMI_ALT" else 10
     if dp is None or dp < min_dp:
         reasons.append(f"DP={dp}<{min_dp}")
-    if gq is None or gq < 20:
-        reasons.append(f"GQ={gq}<20")
+    if gq_below_min(gq):
+        reasons.append(f"GQ={gq}<{MIN_GQ}")
     if ab is not None:
         if zygosity == "HET" and (ab < 0.25 or ab > 0.75):
             reasons.append(f"AB={ab}")
