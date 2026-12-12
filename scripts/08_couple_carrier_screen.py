@@ -43,7 +43,7 @@ from lib.genomics import (
     load_gencode_cds,
     require_contig,
 )
-from lib.identity import load_bam_results
+from lib.identity import GRCH38_X_PARS, load_bam_results
 from lib.report_md import md_cell
 
 REPO_ROOT = SCRIPT_DIR.parent
@@ -299,8 +299,49 @@ def _failed_run_note(failed_runs: list[str] | None) -> list[str]:
                 "may come from an earlier run."]
 
 
-def _no_bam_note(partner: str) -> str:
-    return f"**{partner}** has no BAM results, so still needs the *FMR1* and *SMN1* tests."
+def _no_bam_note(partner: str, female: bool) -> str:
+    """*FMR1* testing is recommended for the female partner only; *SMN1* for either (D-7c)."""
+    fmr1 = " and, as the female partner, the *FMR1* test" if female else ""
+    return f"**{partner}** has no BAM results, so still needs the *SMN1* test{fmr1}."
+
+
+# Inheritance modes that keep a gene both partners carry in the 25% (both partners carry, recessive) list;
+# any other (AD, XL, MT) moves it to SHARED_NOT_RECESSIVE_HEADING (D-7b)
+RECESSIVE_LIST_MOIS = frozenset({"AR", "AD/AR", "UNKNOWN"})
+SHARED_NOT_RECESSIVE_HEADING = (
+    "Both partners carry a variant in this gene (dominant, X-linked or mitochondrial: not a 25% recessive risk)"
+)
+MALE_X_LINKED_NOTE = (
+    "X-linked variant in the male partner (hemizygous): passed to all daughters, none of the sons. Confirm clinically."
+)
+
+
+def split_shared_by_moi(
+    matches: list[dict[str, Any]], male_lbl: str, fem_lbl: str
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(recessive, not recessive) shared genes. A gene stays in the recessive (25%) list when any partner's
+    SNV/indel hit in it has an AR, AD/AR or UNKNOWN inheritance mode (or none is given)."""
+    recessive: list[dict[str, Any]] = []
+    other: list[dict[str, Any]] = []
+    for m in matches:
+        mois = {str(h.get("moi") or "UNKNOWN") for lbl in (male_lbl, fem_lbl) for h in m.get(f"{lbl}_snv") or []}
+        (recessive if not mois or mois & RECESSIVE_LIST_MOIS else other).append(m)
+    return recessive, other
+
+
+def _shared_moi(m: dict[str, Any], male_lbl: str, fem_lbl: str) -> str:
+    return "/".join(sorted({str(h.get("moi") or "UNKNOWN") for lbl in (male_lbl, fem_lbl) for h in m.get(f"{lbl}_snv") or []}))
+
+
+def male_x_linked_hits(male_hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The male partner's chrX hits outside the pseudoautosomal regions, where he is hemizygous."""
+    def _pos(h: dict[str, Any]) -> int:
+        return int(h["pos"]) if h.get("pos") is not None else int(str(h["variant_id"]).split("-")[1])
+
+    return [
+        h for h in male_hits
+        if str(h.get("chrom")) == "X" and not any(a <= _pos(h) <= b for a, b in GRCH38_X_PARS)
+    ]
 
 
 def _repeat_no_calls(eh: dict[str, Any]) -> str:
@@ -475,9 +516,13 @@ def render_plain_language_summary(
     fem_bam: dict[str, Any] | None = None,
     failed_runs: list[str] | None = None,
     not_assessed_extra: list[str] | None = None,
+    male_x_snv: list[dict[str, Any]] | None = None,
 ) -> str:
     """Auto-generate a clear, jargon-light summary synced to the live pipeline outputs."""
     m_name, f_name = male_lbl.title(), fem_lbl.title()
+    male_x_snv = male_x_snv or []
+    # The 25% list counts only genes with a recessive (or unknown) inheritance mode; the rest are named apart
+    recessive_matches, other_shared = split_shared_by_moi(shared_snv_matches, male_lbl, fem_lbl)
     tm_by_rs = {str(r["rsid"]): r for _, r in tm_merged.iterrows()}
 
     def _cell(r: Any, who: str) -> str:
@@ -525,17 +570,19 @@ def render_plain_language_summary(
         md.append("")
         md.extend(f"- {s}" for s in not_assessed)
     elif (not shared_snv_matches and not shared_repeats and not maternal_x_snv and not maternal_mt_snv
-          and not novel_acmg_lofs):
+          and not novel_acmg_lofs and not male_x_snv):
         md.append(f"Overall, the comparison between {m_name}'s and {f_name}'s whole-genome sequences is **very reassuring for potential offspring**:")
     else:
         md.append(f"Summary of the joint comparison between {m_name}'s and {f_name}'s whole-genome sequences:")
 
     has_bam = bool(male_bam or fem_bam)
     only = _only_bam_partner(male_lbl, fem_lbl, male_bam, fem_bam)
+    # The partner without BAM results is the female one when the male partner has them
+    no_bam_note = _no_bam_note(only[1], female=bool(male_bam)) if only else ""
     run_on = f"{only[0]}'s 30x WGS alignment only (no BAM results for {only[1]})" if only else "both 30x WGS alignments"
     audited = f"only {only[0]}'s calls have been audited" if only else "all have now been audited"
     bam_exec_note = (
-        "5. **BAM-Resolved Blind Spots & Remaining Clinical Follow-Up:** Specialized BAM callers (**ExpansionHunter**, **SMNCopyNumberCaller**, **Cyrius**) have now been run on " + run_on + " for **Fragile X (*FMR1*)**, **SMA (*SMN1*/*SMN2*)**, **repeat expansions**, and **full *CYP2D6* star alleles/CNVs/hybrids** (see Section 3 & Section 5). Three high-homology blind spots still require a clinical carrier panel (**Alpha-Thalassemia**, **CAH**, and **Gaucher**), and any BAM-based reproductive/PGx finding should still be confirmed clinically." + (f" {_no_bam_note(only[1])}" if only else "")
+        "5. **BAM-Resolved Blind Spots & Remaining Clinical Follow-Up:** Specialized BAM callers (**ExpansionHunter**, **SMNCopyNumberCaller**, **Cyrius**) have now been run on " + run_on + " for **Fragile X (*FMR1*)**, **SMA (*SMN1*/*SMN2*)**, **repeat expansions**, and **full *CYP2D6* star alleles/CNVs/hybrids** (see Section 3 & Section 5). Three high-homology blind spots still require a clinical carrier panel (**Alpha-Thalassemia**, **CAH**, and **Gaucher**), and any BAM-based reproductive/PGx finding should still be confirmed clinically." + (f" {no_bam_note}" if only else "")
         if has_bam
         else "5. **Recommended Clinical Follow-Up:** Even 30x whole-genome sequencing has five well-known short-read blind spots (**Fragile X**, **SMA**, **Alpha-Thalassemia**, **CAH**, and **Gaucher**). Standard clinical carrier screening covers these gaps; uploading BAM/CRAM alignment files in the future will also unlock local callers for several of them."
     )
@@ -563,9 +610,19 @@ def render_plain_language_summary(
          "recessive repeat locus. |"]
         if shared_repeats else []
     )
+    other_shared_note = (
+        f" {SHARED_NOT_RECESSIVE_HEADING}: " + ", ".join(f"*{m['gene']}*" for m in other_shared) + "."
+        if other_shared else ""
+    )
+    male_x_genes = ", ".join(f"*{g}*" for g in sorted({str(h["gene"]) for h in male_x_snv}))
+    male_x_snapshot_row = (
+        [f"| **Male Partner X-Linked Variants ({m_name})** | **{len(male_x_snv)} SNV** ({male_x_genes}) | "
+         f"{MALE_X_LINKED_NOTE} |"]
+        if male_x_snv else []
+    )
     md.extend([
         "",
-        f"1. **Shared Recessive Disease Genes (25% Offspring Risk):** **{len(shared_snv_matches)}** shared SNV/indel or SNV+SV carrier gene(s) found.{repeat_exec_note} {sv_exec_note}",
+        f"1. **Shared Recessive Disease Genes (25% Offspring Risk):** **{len(recessive_matches)}** shared SNV/indel or SNV+SV carrier gene(s) found.{repeat_exec_note}{other_shared_note} {sv_exec_note}",
         f"2. **Maternal X-Linked & Mitochondrial Screening ({f_name}):** **{len(maternal_x_snv)}** X-linked SNV/indel(s), **{len(maternal_x_sv)}** X-linked exonic SV(s), and **{len(maternal_mt_snv)}** mitochondrial disease variant(s) found.",
         f"3. **Medically Actionable ACMG SF {ACMG_SF_VERSION} ({len(ACMG_SF_GENES)} Genes) & Dominant Conditions:** **{len(ad_acmg_hits)}** ClinVar/conflicting hit(s) and **{len(novel_acmg_lofs)}** unreported rare loss-of-function candidate(s) found across both partners.",
         f"4. **Automatic False-Alarm Filtering:** **{len(filtered_artifacts)}** common sequencing artifact(s) / benign blood-group / legacy 0-star entries were automatically flagged and moved to Section 4 so they don't cause false alarm.",
@@ -577,9 +634,10 @@ def render_plain_language_summary(
         "",
         "| Risk Category | Result | Plain-Language Meaning |",
         "|---|---|---|",
-        f"| **Shared Autosomal Recessive Genes (SNV/Indel)** | **{len(shared_snv_matches)} shared gene(s)** | A child has a 25% risk only if *both* parents carry a disease-causing variant in the same recessive gene. |",
+        f"| **Shared Autosomal Recessive Genes (SNV/Indel)** | **{len(recessive_matches)} shared gene(s)** | A child has a 25% risk only if *both* parents carry a disease-causing variant in the same recessive gene. |",
         *repeat_snapshot_row,
         f"| **Maternal X-Linked Conditions ({f_name})** | **{len(maternal_x_snv)} SNV / {len(maternal_x_sv)} exonic SV** | Conditions passed from mother to son (50% risk to boys). |",
+        *male_x_snapshot_row,
         f"| **Maternal Mitochondrial (`MT`) Conditions ({f_name})** | **{len(maternal_mt_snv)} variant(s)** | Mitochondrial DNA is inherited exclusively from the mother. |",
         f"| **ACMG SF {ACMG_SF_VERSION} ({len(ACMG_SF_GENES)} Actionable Genes) & AD** | **{n_actionable_ad} flagged item(s)** | Includes both ClinVar P/LP and unreported rare gene-breaking (LoF) variants. |",
         "",
@@ -746,7 +804,7 @@ def render_plain_language_summary(
             "(absent DQ2/DQ8 makes celiac disease very unlikely). Details: each `bam_blind_spots_report.md`, section 7._",
             "",
             "### Still Unscreened by Short-Read 30x WGS (Recommend Clinical Carrier Panel)",
-            *([f"- {_no_bam_note(only[1])}"] if only else []),
+            *([f"- {no_bam_note}"] if only else []),
             "- **Alpha-Thalassemia (*HBA1/HBA2*):** Common 3.7 kb / 4.2 kb deletions — clinical test recommended for **both partners**.",
             "- **Congenital Adrenal Hyperplasia (*CYP21A2*) & Gaucher Disease (*GBA1*):** Pseudogene homology interferes with short-read calling — clinical panel recommended for **both partners**.",
             "- **Clinical Confirmation:** Even with BAM-based *FMR1*, *SMN1*, and *CYP2D6* callers, standard CLIA-certified carrier screening / PGx testing is recommended prior to reproductive or medication changes.",
@@ -820,6 +878,7 @@ def main() -> None:
         maternal_x_snv = prev["maternal_x_snv"]
         maternal_x_sv = prev["maternal_x_sv"]
         maternal_mt_snv = prev["maternal_mt_snv"]
+        male_x_snv = prev.get("male_x_snv") or []  # absent from a JSON written before F-06
         ad_acmg_hits = prev["ad_acmg_hits"]
         novel_acmg_lofs = prev["novel_acmg_lofs"]
         lof_vep_unavailable = prev.get("lof_scan_vep_unavailable") or {}
@@ -969,6 +1028,8 @@ def main() -> None:
         maternal_x_snv = [h for h in fem_hits if h["chrom"] == "X"]
         maternal_mt_snv = [h for h in fem_hits if h["chrom"] == "MT"]
         maternal_x_sv = fem_sv[fem_sv["chrom"].astype(str) == "X"].to_dict("records") if not fem_sv.empty else []
+        # The male partner's hemizygous chrX hits: excluded from the partner check above, so listed here
+        male_x_snv = male_x_linked_hits(male_hits)
 
         # 4. Autosomal Dominant (AD / AD-AR) & ACMG SF v3.3 in either partner
         ad_acmg_hits = []
@@ -1017,6 +1078,7 @@ def main() -> None:
         "maternal_x_snv": maternal_x_snv,
         "maternal_x_sv": maternal_x_sv,
         "maternal_mt_snv": maternal_mt_snv,
+        "male_x_snv": male_x_snv,
         "ad_acmg_hits": ad_acmg_hits,
         "novel_acmg_lofs": novel_acmg_lofs,
         "lof_scan_vep_unavailable": lof_vep_unavailable,
@@ -1060,9 +1122,15 @@ def main() -> None:
            "(ExpansionHunter, Step 10)._"] if shared_repeat_matches else []),
         "",
     ])
-    if shared_clinical_matches or shared_repeat_matches:
-        for m in shared_clinical_matches:
-            md.append(f"- **`{m['gene']}`**: {male_lbl}={len(m[f'{male_lbl}_snv'])} SNV / {len(m[f'{male_lbl}_sv'])} SV; {fem_lbl}={len(m[f'{fem_lbl}_snv'])} SNV / {len(m[f'{fem_lbl}_sv'])} SV")
+    recessive_matches, other_shared = split_shared_by_moi(shared_clinical_matches, male_lbl, fem_lbl)
+
+    def _shared_counts(m: dict[str, Any]) -> str:
+        return (f"{male_lbl}={len(m[f'{male_lbl}_snv'])} SNV / {len(m[f'{male_lbl}_sv'])} SV; "
+                f"{fem_lbl}={len(m[f'{fem_lbl}_snv'])} SNV / {len(m[f'{fem_lbl}_sv'])} SV")
+
+    if recessive_matches or shared_repeat_matches:
+        for m in recessive_matches:
+            md.append(f"- **`{m['gene']}`**: {_shared_counts(m)}")
         for m in shared_repeat_matches:
             md.append(
                 f"- **`{m['gene']}`** (repeat expansion): {male_lbl}={_n_alleles(m[f'{male_lbl}_alleles_expanded'])}; "
@@ -1070,6 +1138,11 @@ def main() -> None:
             )
     else:
         md.append("**None identified (0 shared AR carrier genes across non-artifact ClinVar P/LP, strong Conflicting P/LP, and SNV+SV pairs).**")
+    if other_shared:
+        md.extend(["", f"### {SHARED_NOT_RECESSIVE_HEADING}"])
+        md.extend(
+            f"- **`{m['gene']}`** ({_shared_moi(m, male_lbl, fem_lbl)}): {_shared_counts(m)}" for m in other_shared
+        )
 
     md.extend([
         "",
@@ -1171,6 +1244,21 @@ def main() -> None:
     if maternal_mt_snv:
         for h in maternal_mt_snv:
             md.append(f"- **{h['gene']}** `{h['variant_id']}` ({h['rsid']}, GT=`{h['gt']}`, DP={h['dp']}, AB={h['ab']}, {h['clnsig']})")
+    else:
+        md.append("_None identified._")
+
+    md.extend(["", f"### 4d. Male Partner X-Linked SNV/Indels ({male_lbl.title()}) (Non-Artifact ClinVar P/LP or Strong Conflicting)"])
+    if male_x_snv:
+        md.append(f"_{MALE_X_LINKED_NOTE}_")
+        md.append("")
+        md.append("| Gene | Variant | rsID | GT | QC (DP/GQ/AB) | ClinVar (Stars) | gnomAD AF | Condition |")
+        md.append("|---|---|---|---|---|---|---|---|")
+        for h in male_x_snv:
+            md.append(
+                f"| **{h['gene']}** | `{h['variant_id']}` | {h['rsid']} | `{h['gt']}` | "
+                f"{h['qc_tier']} ({h['dp']}/{h['gq']}/{h['ab']}) | {md_cell(h['clnsig'])} ({h['clinvar_stars']}★) | "
+                f"{format_af(h.get('gnomad_af'), h.get('gnomad_status'))} | {md_cell(str(h.get('clndn','')).replace('|','; ').replace('_',' ')[:75])} |"
+            )
     else:
         md.append("_None identified._")
 
@@ -1281,7 +1369,7 @@ def main() -> None:
             f"| ***CYP2D6* Star Alleles / CNVs / Hybrids** | {_cyp_cell(male_bam)} | {_cyp_cell(fem_bam)} |",
             "",
             "## 9. Remaining Reproductive Blind-Spot Checklist (Not Cleared by Short-Read 30x WGS)",
-            *([f"- {_no_bam_note(only[1])}"] if only else []),
+            *([f"- {_no_bam_note(only[1], female=bool(male_bam))}"] if only else []),
             "- **Both Partners *HBA1 / HBA2* (Alpha-Thalassemia):** 3.7 kb / 4.2 kb deletions.",
             "- **Both Partners *CYP21A2* (Congenital Adrenal Hyperplasia)** and ***GBA1* (Gaucher Disease):** Pseudogene homology interferes with short-read calling.",
             "- **Clinical Confirmation Note:** *FMR1*, *SMN1*, and *CYP2D6* were screened via research-grade BAM callers (`ExpansionHunter`, `SMNCopyNumberCaller`, `Cyrius`); confirm via a CLIA-certified clinical panel before reproductive or prescribing decisions.",
@@ -1318,6 +1406,7 @@ def main() -> None:
         fem_bam=fem_bam,
         failed_runs=failed_runs,
         not_assessed_extra=not_assessed_extra,
+        male_x_snv=male_x_snv,
     )
     plain_path = out_dir / "plain_language_summary.md"
     plain_path.write_text(plain_md, encoding="utf-8")
