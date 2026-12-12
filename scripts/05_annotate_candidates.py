@@ -8,6 +8,7 @@ for Novel/Unreported High-Impact LoF Variants, and Render the Carrier Report.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -21,7 +22,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from lib.api_client import CachedAnnotationClient, format_af
-from lib.constants import ACMG_SF_BIALLELIC, ACMG_SF_GENES, ACMG_SF_VERSION, NOVEL_LOF_MAX_AF
+from lib.constants import ACMG_SF_BIALLELIC, ACMG_SF_GENES, ACMG_SF_VERSION, BA1_COMMON_AF, NOVEL_LOF_MAX_AF
 from lib.genomics import (
     assess_artifact_or_common,
     get_reference_metadata,
@@ -35,6 +36,20 @@ REFERENCE_DIR = REPO_ROOT / "data" / "reference"
 
 # ACMG reports HFE only for p.C282Y homozygotes, and an unreported loss-of-function variant is never p.C282Y
 LOF_SCAN_GENES: tuple[str, ...] = tuple(sorted(ACMG_SF_GENES - {"HFE"}))
+
+PRIMARY_BUCKET_NAMES: tuple[str, ...] = ("incidental_ad_acmg", "hom_hemi_comphet", "carrier_ar_xl", "plp_unknown_moi")
+
+
+def _load_step4():
+    # Step 5 re-buckets with Step 4's own routing, so the two steps cannot drift apart
+    spec = importlib.util.spec_from_file_location("carrier_screen_step04", SCRIPT_DIR / "04_carrier_screen.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_step4 = _load_step4()
 
 
 def _is_clinvar_benign(
@@ -224,6 +239,46 @@ def split_biallelic_lofs(
     return reportable, carriers
 
 
+def comphet_eligible_after_flags(row: dict[str, Any]) -> bool:
+    """True when a P/LP het call still counts toward a potential compound het once Step 5 has flagged it.
+
+    It needs a Step 4 QC tier that counts, no artifact or common-polymorphism flag, and a gnomAD AF below BA1.
+    """
+    af = row.get("gnomad_af")
+    ba1_common = isinstance(af, (int, float)) and af >= BA1_COMMON_AF
+    return _step4.comphet_qc_ok(row) and row.get("artifact_flag", "OK") == "OK" and not ba1_common
+
+
+def restratify_comphet(buckets: dict[str, list[dict[str, Any]]]) -> list[str]:
+    """Re-set `potential_comphet` after the artifact and BA1 flags, moving demoted hets to their single-het buckets.
+
+    A gene keeps the flag only on hets that pass `comphet_eligible_after_flags`, and only while it has two or more
+    of them. Step 4 already flagged every possible pair, so this only ever removes the flag. A demoted het is routed
+    by Step 4's `stratify_hits`, which also re-sets `acmg_sf_biallelic_unmet` (Step 8 reads it). Returns the
+    demoted variant IDs.
+    """
+    rows = [r for b in PRIMARY_BUCKET_NAMES for r in buckets.get(b, [])]
+    eligible_by_gene: dict[str, set[str]] = {}
+    for r in rows:
+        if r.get("zygosity") == "HET" and r.get("gene") and comphet_eligible_after_flags(r):
+            eligible_by_gene.setdefault(r["gene"], set()).add(r["variant_id"])
+
+    demoted: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        if r.get("potential_comphet") and (
+            not comphet_eligible_after_flags(r) or len(eligible_by_gene.get(r["gene"], set())) < 2
+        ):
+            demoted.setdefault(r["variant_id"], r)
+    if not demoted:
+        return []
+
+    rerouted = _step4.stratify_hits(list(demoted.values()), comphet_eligible=lambda _r: False)
+    for b in PRIMARY_BUCKET_NAMES:
+        kept = [r for r in buckets.get(b, []) if r["variant_id"] not in demoted]
+        buckets[b] = sorted(kept + rerouted[b], key=_step4.bucket_sort_key)
+    return sorted(demoted)
+
+
 def render_variant_table(rows: list[dict[str, Any]], include_filter_reason: bool = False) -> str:
     if not rows:
         return "_None identified._\n"
@@ -296,12 +351,7 @@ def main() -> None:
     data["reference_metadata"] = ref_meta
 
     buckets = data["buckets"]
-    primary_bucket_names = [
-        "incidental_ad_acmg",
-        "hom_hemi_comphet",
-        "carrier_ar_xl",
-        "plp_unknown_moi",
-    ]
+    primary_bucket_names = list(PRIMARY_BUCKET_NAMES)
     annotate_bucket_names = primary_bucket_names + ["conflicting_plp"]
 
     unique_variants: set[str] = set()
@@ -346,13 +396,21 @@ def main() -> None:
             flag, reason = assess_artifact_or_common(row)
             row["artifact_flag"] = flag
             row["artifact_reason"] = reason
-            if bname in primary_bucket_names:
-                if row["variant_id"] not in seen_ids:
-                    seen_ids.add(row["variant_id"])
-                    enriched_rows.append({"primary_bucket": bname, **row})
-                if flag != "OK" and row["variant_id"] not in filtered_seen:
-                    filtered_seen.add(row["variant_id"])
-                    filtered_artifacts.append(row)
+
+    # Step 4 set potential_comphet before these flags existed (S0308-2); a common or artifact het no longer pairs
+    demoted = restratify_comphet(buckets)
+    if demoted:
+        data["counts"].update({b: len(buckets[b]) for b in primary_bucket_names})
+        print(f"[Annotate: {args.sample}] Cleared the compound-het flag on {len(demoted)} het call(s) after filtering.")
+
+    for bname in primary_bucket_names:
+        for row in buckets.get(bname, []):
+            if row["variant_id"] not in seen_ids:
+                seen_ids.add(row["variant_id"])
+                enriched_rows.append({"primary_bucket": bname, **row})
+            if row["artifact_flag"] != "OK" and row["variant_id"] not in filtered_seen:
+                filtered_seen.add(row["variant_id"])
+                filtered_artifacts.append(row)
 
     # Scan for unreported HIGH-impact LoF variants across all 84 ACMG SF v3.3 genes
     # (conflicting P/LP hits are already reported in their own list)

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,10 @@ REPO_ROOT = SCRIPT_DIR.parent
 REFERENCE_DIR = REPO_ROOT / "data" / "reference"
 
 _CATEGORY_PRIORITY = {"PLP": 3, "CONFLICTING_PLP": 2, "RISK_OR_DRUG": 1}
+
+# QC tiers whose het calls count toward a potential compound het (S0308-2); a LOW_CONFIDENCE call does not
+COMPHET_QC_TIERS = frozenset({"HIGH", "MODERATE"})
+_QC_TIER_RANK = {"HIGH": 0, "MODERATE": 1, "LOW_CONFIDENCE": 2}
 
 
 def evaluate_personal_call(rec: pysam.VariantRecord, alt_idx: int | None = None) -> dict[str, Any]:
@@ -362,16 +367,35 @@ def acmg_sf_biallelic_unmet(h: dict[str, Any]) -> bool:
     return not (hom or h.get("potential_comphet"))
 
 
-def stratify_hits(hits: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    """Stratify SNP/indel hits into clinical buckets."""
+def comphet_qc_ok(h: dict[str, Any]) -> bool:
+    """True when a het call's QC tier lets it count toward a potential compound het."""
+    return h.get("qc_tier") in COMPHET_QC_TIERS
+
+
+def bucket_sort_key(x: dict[str, Any]) -> tuple[Any, ...]:
+    """Order within a bucket: most ClinVar stars, then best QC tier, then gene and position."""
+    return (-x["clinvar_stars"], _QC_TIER_RANK.get(x["qc_tier"], 9), x["gene"], x["chrom"], x["pos"])
+
+
+def stratify_hits(
+    hits: list[dict[str, Any]],
+    comphet_eligible: Callable[[dict[str, Any]], bool] = comphet_qc_ok,
+) -> dict[str, list[dict[str, Any]]]:
+    """Stratify SNP/indel hits into clinical buckets.
+
+    Only P/LP het calls that pass `comphet_eligible` count toward, and carry, `potential_comphet`. Step 5 calls this
+    again with a stricter test once artifact and BA1 flags exist.
+    """
     plp_hits = [h for h in hits if h["clinvar_category"] == "PLP"]
     conf_hits = [h for h in hits if h["clinvar_category"] == "CONFLICTING_PLP"]
     risk_drug_hits = [h for h in hits if h["clinvar_category"] == "RISK_OR_DRUG"]
 
     het_by_gene: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    eligible_ids: set[int] = set()
     for h in plp_hits:
-        if h["zygosity"] == "HET" and h["gene"]:
+        if h["zygosity"] == "HET" and h["gene"] and comphet_eligible(h):
             het_by_gene[h["gene"]].append(h)
+            eligible_ids.add(id(h))
     comphet_genes = {g for g, lst in het_by_gene.items() if len(lst) >= 2}
 
     buckets: dict[str, list[dict[str, Any]]] = {
@@ -384,7 +408,7 @@ def stratify_hits(hits: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]
     }
 
     for h in plp_hits:
-        h["potential_comphet"] = h["gene"] in comphet_genes and h["zygosity"] == "HET"
+        h["potential_comphet"] = id(h) in eligible_ids and h["gene"] in comphet_genes
     # Step 8 reads this flag too, so a single het in a biallelic-only ACMG SF gene stays out of its dominant list
     for h in hits:
         h["acmg_sf_biallelic_unmet"] = acmg_sf_biallelic_unmet(h)
@@ -402,17 +426,8 @@ def stratify_hits(hits: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]
         elif not incidental:
             buckets["plp_unknown_moi"].append(h)
 
-    tier_rank = {"HIGH": 0, "MODERATE": 1, "LOW_CONFIDENCE": 2}
     for k in buckets:
-        buckets[k].sort(
-            key=lambda x: (
-                -x["clinvar_stars"],
-                tier_rank.get(x["qc_tier"], 9),
-                x["gene"],
-                x["chrom"],
-                x["pos"],
-            )
-        )
+        buckets[k].sort(key=bucket_sort_key)
     return buckets
 
 
