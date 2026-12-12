@@ -430,13 +430,15 @@ def test_step_13_meta_has_no_run_status_when_the_file_is_absent(tmp_path, monkey
 
 # ---------------------------------------------------------------- setup_references.sh
 
+GENCC_BODY = "gene_symbol\tclassification_title\tmoi_title\nGENE1\tStrong\tAutosomal recessive\n"
+
 FAKE_CURL = """#!/usr/bin/env bash
-# Writes "new" to the -o file ("0000" for an .md5 URL); fails after a partial write when the URL holds $FAIL_URL
+# Writes "new" to the -o file ("0000" for an .md5 URL, a GenCC-shaped TSV for the GenCC URL); fails after a partial write when the URL holds $FAIL_URL
 out=""; prev=""
 for a in "$@"; do [[ "${prev}" == -o ]] && out="${a}"; prev="${a}"; done
 url="${@: -1}"
 if [[ -n "${FAIL_URL:-}" && "${url}" == *"${FAIL_URL}"* ]]; then echo part > "${out}"; exit 18; fi
-if [[ "${url}" == *.md5 ]]; then echo "0000  clinvar.vcf.gz" > "${out}"; else echo new > "${out}"; fi
+if [[ "${url}" == *.md5 ]]; then echo "0000  clinvar.vcf.gz" > "${out}"; elif [[ "${url}" == *thegencc* ]]; then printf 'gene_symbol\\tclassification_title\\tmoi_title\\nGENE1\\tStrong\\tAutosomal recessive\\n' > "${out}"; else echo new > "${out}"; fi
 """
 
 
@@ -469,7 +471,7 @@ def test_setup_references_broken_download_is_never_taken_for_a_finished_one(tree
     del tree["env"]["FAIL_URL"]
     proc = _run(tree, "setup_references.sh")
     assert proc.returncode == 0, proc.stderr + proc.stdout
-    assert (refs / "gencc_submissions.tsv").read_text(encoding="utf-8") == "new\n" and not list(refs.glob("*.part"))
+    assert (refs / "gencc_submissions.tsv").read_text(encoding="utf-8") == GENCC_BODY and not list(refs.glob("*.part"))
 
 
 # ---------------------------------------------------------------- bam_to_cram.sh
