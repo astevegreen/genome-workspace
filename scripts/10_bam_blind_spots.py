@@ -44,6 +44,7 @@ from lib.hla_traits import interpret_hla_associations
 from lib.identity import bam_verified, identity_line, load_identity_qc
 from lib.pgx import (
     HLA_PGX_GENES,
+    bam_run_date_of,
     interpret_cyp2d6_cyrius,
     interpret_hla_typing,
     interpret_pgx_profile,
@@ -1228,17 +1229,22 @@ def refresh_pgx_card_with_bam(
     hla_res: dict[str, Any],
     sex: str,
     ugt_res: dict[str, Any] | None = None,
+    bam_run_date: str | None = None,
 ) -> None:
     """Re-render pgx_medication_card.{md,tsv} with this run's Cyrius CYP2D6, T1K HLA and UGT1A1 TA-repeat results.
 
     Also when no caller gave a result: Step 7 ran first and rendered the card from the previous run's BAM results.
+    `bam_run_date` is the date of the BAM run the results come from (today, or an earlier run's on a re-render
+    without the alignment); the card prints it next to each BAM-derived row.
     """
     tm_tsv = rep_dir / "targeted_markers.tsv"
     if not tm_tsv.exists():
         return
     df = pd.read_csv(tm_tsv, sep="\t", dtype={"gt": str})
     marker_rows = df.to_dict("records")
-    pgx_entries = interpret_pgx_profile(marker_rows, cyrius_cyp2d6=cyrius_res, sex=sex, hla=hla_res, ugt1a1_ta=ugt_res)
+    pgx_entries = interpret_pgx_profile(
+        marker_rows, cyrius_cyp2d6=cyrius_res, sex=sex, hla=hla_res, ugt1a1_ta=ugt_res, bam_run_date=bam_run_date,
+    )
     pd.DataFrame(pgx_entries).to_csv(rep_dir / "pgx_medication_card.tsv", sep="\t", index=False)
     ref_meta = get_reference_metadata(REPO_ROOT / "data" / "reference")
     card_md = render_pgx_medication_card(sample_label, ref_meta, pgx_entries)
@@ -1393,7 +1399,8 @@ def write_step10_outputs(
     print(f"[{sample_label}] BAM blind-spot report written to {out_md}")
 
     refresh_pgx_card_with_bam(
-        sample_label, rep_dir, payload["cyrius_cyp2d6"], hla_res, payload["sex"], payload["ugt1a1_ta_repeat"]
+        sample_label, rep_dir, payload["cyrius_cyp2d6"], hla_res, payload["sex"], payload["ugt1a1_ta_repeat"],
+        bam_run_date=bam_run_date_of(payload),
     )
 
 

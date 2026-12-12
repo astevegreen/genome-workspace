@@ -284,6 +284,13 @@ def bam_results_usable(rep_dir: Path) -> bool:
     return qc.get("status") != "FAIL"
 
 
+def bam_target_changed(rep_dir: Path) -> bool:
+    """True when Step 3 found the alignment link pointing at another file than its last BAM check, and could not
+    check the new one yet (bam_check.target_changed): BAM results on disk then come from the earlier file."""
+    qc = load_identity_qc(rep_dir) or {}
+    return (qc.get("bam_check") or {}).get("target_changed") is True
+
+
 def load_bam_results(rep_dir: Path) -> dict[str, Any] | None:
     """Step 10's bam_blind_spots.json, or None if missing or the identity QC failed."""
     p = Path(rep_dir) / "bam_blind_spots.json"
