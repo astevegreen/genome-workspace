@@ -15,6 +15,18 @@ from .ugt1a1 import counts_label, interpret_ugt1a1
 # CYP2D6 allele activity values: CPIC allele functionality table, vendored with its retrieval date
 _CYP2D6_ALLELE_AV = CYP2D6_ALLELE_AV
 
+# Card lines the owner approved (D-3, 12 Dec 2026); keep them verbatim
+TPMT_NUDT15_COMBINED_NOTE = "Reduced TPMT and NUDT15: start at 20-50% of the normal thiopurine dose (CPIC 2025 update)."
+CYP2D6_PM_METOPROLOL_NOTE = (
+    "Metoprolol: use the lowest recommended starting dose and increase slowly; watch for a slow heart rate (CPIC 2024)."
+)
+CYP2D6_UM_5HT3_NOTE = (
+    "Ondansetron, tropisetron: choose an alternative not broken down mainly by CYP2D6, such as granisetron (CPIC)."
+)
+CYP2B6_DRUGS = "Efavirenz, methadone, sertraline"
+CYP2B6_SERTRALINE_NOTE = "Sertraline: see the CPIC SSRI guideline (CYP2C19 together with CYP2B6)."
+CYP2B6_METHADONE_NOTE = "Methadone: No dose change from CYP2B6 (CPIC 2024)."
+
 
 def _cyp2d6_haplotype_av(hap: str) -> float | None:
     """Compute CPIC activity value for a single CYP2D6 haplotype (handles tandems '+' and copies 'xN').
@@ -86,6 +98,7 @@ def interpret_cyp2d6_cyrius(
         pheno = f"Poor Metabolizer (PM, AS={as_val:g})"
         tier = "ACTIONABLE"
         guidance = "Avoid codeine and tramadol (lack of analgesic efficacy); avoid or use alternative to tamoxifen; reduce TCA starting dose by 50% or use alternative per CPIC."
+        guidance += f" {CYP2D6_PM_METOPROLOL_NOTE}"
     elif as_val <= 1.0:
         pheno = f"Intermediate Metabolizer (IM, AS={as_val:g})"
         tier = "ACTIONABLE"
@@ -98,6 +111,7 @@ def interpret_cyp2d6_cyrius(
         pheno = f"Ultrarapid Metabolizer (UM, AS={as_val:g})"
         tier = "ACTIONABLE"
         guidance = "CRITICAL SAFETY ALERT: Avoid codeine and tramadol (life-threatening opioid toxicity risk from rapid morphine/O-desmethyltramadol formation); avoid TCAs or use alternative per CPIC."
+        guidance += f" {CYP2D6_UM_5HT3_NOTE}"
 
     return {
         "gene": "CYP2D6",
@@ -643,6 +657,7 @@ def interpret_pgx_profile(
 
     # 5. TPMT (*2, *3B, *3C -> *3A when *3B + *3C in cis)
     t2, t3b, t3c = _d("rs1800462"), _d("rs1800460"), _d("rs1142345")
+    tpmt_im = False
     if None in (t2, t3b, t3c):
         results.append({
             "gene": "TPMT",
@@ -667,6 +682,7 @@ def interpret_pgx_profile(
         if n_def >= 2:
             pheno, tier, note = "Poor Metabolizer (PM)", "ACTIONABLE", "CRITICAL SAFETY ALERT: Avoid thiopurines for non-malignant conditions or reduce dose 10-fold (3x/week) for malignancy."
         elif n_def == 1:
+            tpmt_im = True
             pheno, tier, note = "Intermediate Metabolizer (IM)", "ACTIONABLE", "Start thiopurines at 30-80% of standard dose per CPIC to prevent myelosuppression."
         else:
             pheno, tier, note = "Normal Metabolizer (NM)", "NORMAL", "Standard thiopurine dosing (also check NUDT15)."
@@ -703,6 +719,12 @@ def interpret_pgx_profile(
                 "guidance": "Standard thiopurine dosing (combine with TPMT).",
             })
 
+    # Both TPMT and NUDT15 intermediate: CPIC's combined starting dose goes on both rows
+    if tpmt_im and d_nudt == 1:
+        for r in results:
+            if r["gene"] in ("TPMT", "NUDT15"):
+                r["guidance"] = f"{r['guidance']} {TPMT_NUDT15_COMBINED_NOTE}"
+
     # 7. CYP3A5 (*3)
     d_3a5 = _d("rs776746")
     if d_3a5 is None:
@@ -730,25 +752,27 @@ def interpret_pgx_profile(
     # 8. CYP2B6 (*9/*6 c.516G>T)
     d_2b6 = _d("rs3745274")
     if d_2b6 is None:
-        results.append(_no_call_entry("CYP2B6", "Efavirenz, methadone", by_rs, ("rs3745274",)))
+        results.append(_no_call_entry("CYP2B6", CYP2B6_DRUGS, by_rs, ("rs3745274",)))
     else:
         if d_2b6 == 2:
             results.append({
                 "gene": "CYP2B6", "diplotype": "*6/*6 (or *9/*9; c.516T/T)", "phenotype": "Poor Metabolizer (PM)",
-                "tier": "ACTIONABLE", "drugs": "Efavirenz, methadone",
-                "guidance": "Increased CNS toxicity risk on standard efavirenz 600 mg (CPIC: consider 400 mg or alternative); monitor methadone QTc/sedation.",
+                "tier": "ACTIONABLE", "drugs": CYP2B6_DRUGS,
+                "guidance": "Increased CNS toxicity risk on standard efavirenz 600 mg (CPIC: consider 400 mg or alternative)."
+                            f" {CYP2B6_METHADONE_NOTE} {CYP2B6_SERTRALINE_NOTE}",
             })
         elif d_2b6 == 1:
             results.append({
                 "gene": "CYP2B6", "diplotype": "*1/*6 (or *1/*9; c.516G/T)", "phenotype": "Intermediate Metabolizer (IM)",
-                "tier": "MODERATE", "drugs": "Efavirenz, methadone",
-                "guidance": "Moderately reduced clearance; standard efavirenz or 400 mg if CNS side effects occur.",
+                "tier": "MODERATE", "drugs": CYP2B6_DRUGS,
+                "guidance": "Moderately reduced clearance; standard efavirenz or 400 mg if CNS side effects occur."
+                            f" {CYP2B6_METHADONE_NOTE} {CYP2B6_SERTRALINE_NOTE}",
             })
         else:
             results.append({
                 "gene": "CYP2B6", "diplotype": "*1/*1 (c.516G/G)", "phenotype": "Normal Metabolizer (NM)",
-                "tier": "NORMAL", "drugs": "Efavirenz, methadone",
-                "guidance": "Standard dosing.",
+                "tier": "NORMAL", "drugs": CYP2B6_DRUGS,
+                "guidance": f"Standard dosing. {CYP2B6_METHADONE_NOTE} {CYP2B6_SERTRALINE_NOTE}",
             })
 
     # 9. UGT1A1: *6 from the VCF; *28 / *36 / *37 from the Step 10 BAM TA-repeat count when it made a call
@@ -851,7 +875,8 @@ def interpret_pgx_profile(
                     "gene": "CYP2D6", "diplotype": dip_2d6, "phenotype": pheno_2d6,
                     "tier": "ACTIONABLE",
                     "drugs": "Codeine, tramadol, tamoxifen, TCAs (amitriptyline/nortriptyline), SSRIs (paroxetine/fluoxetine), ondansetron",
-                    "guidance": f"Carries non-functional *4 allele{cyrius_note or ' (avoid codeine/tramadol if PM; confirm full star-allele/CNV/hybrid status via BAM Cyrius or clinical PGx)'}.",
+                    "guidance": f"Carries non-functional *4 allele{cyrius_note or ' (avoid codeine/tramadol if PM; confirm full star-allele/CNV/hybrid status via BAM Cyrius or clinical PGx)'}."
+                                + (f" {CYP2D6_PM_METOPROLOL_NOTE}" if d_2d6 == 2 else ""),
                 })
             else:
                 results.append({
