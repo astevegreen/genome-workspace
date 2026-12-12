@@ -942,7 +942,13 @@ def render_pgx_medication_card(
                 f"*{e['drugs']}* — {e['guidance']}"
             )
     else:
-        md.append("_No actionable or moderate CPIC Tier-1 variants identified across the tested genes._")
+        # PARTIAL and INCOMPLETE genes are not cleared: name them here, in the section 2 table's order.
+        not_fully_called = [e["gene"] for e in pgx_entries if e["tier"] in ("PARTIAL", "INCOMPLETE")]
+        summary = "No actionable or moderate CPIC variants were found in the genes that could be fully called."
+        if not_fully_called:
+            genes = ", ".join(f"`{g}`" for g in not_fully_called)
+            summary += f" Not fully called: {genes} (see section 2)."
+        md.append(f"_{summary}_")
 
     md.extend([
         "",
