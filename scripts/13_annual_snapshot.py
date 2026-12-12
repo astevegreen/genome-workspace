@@ -227,7 +227,10 @@ def main() -> None:
                 v["qc_tier"] = r.get("qc_tier", "") or v["qc_tier"]
                 v["artifact_flag"] = r.get("artifact_flag", "") or v["artifact_flag"]
         enriched = rep_dir / "carrier_screen_enriched.json"
-        lof = json.loads(enriched.read_text(encoding="utf-8")).get("novel_acmg_lof", []) if enriched.exists() else []
+        step5 = json.loads(enriched.read_text(encoding="utf-8")) if enriched.exists() else {}
+        # None (stored as null) when VEP was unavailable for any candidate call: "not assessed", not "none"
+        lof = (step5.get("novel_acmg_lof", [])
+               if step5.get("novel_acmg_lof_status", "assessed") == "assessed" else None)
         refs = get_reference_metadata(ref_dir)
         identity = load_identity_qc(rep_dir) or {}
         bam_usable = bam_results_usable(rep_dir)

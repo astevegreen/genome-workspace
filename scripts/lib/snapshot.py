@@ -4,7 +4,8 @@ A snapshot is one JSON file per sample per annual run, in data/snapshots/<label>
   - meta: run date, ClinVar / GenCC release dates, PharmCAT version, git commit, sample identity QC status
   - variants: every carried variant that ClinVar classed P, LP, P/LP, conflicting or VUS at the time, with its
     ClinVar VariationID, class, review status and stars, gene, condition, genotype and call QC
-  - lof_rescues: Step 5's unreported ACMG loss-of-function candidates
+  - lof_rescues: Step 5's unreported ACMG loss-of-function candidates, or null when Step 5 could not assess them
+    (Ensembl VEP unavailable); null is "not assessed", never "none"
   - medication_card, hla_associations, pharmcat: the per-gene / per-trait calls of Steps 7, 10 and 11
 
 The snapshot holds each variant's class as ClinVar gave it that year, so ClinVar can be refreshed in place between
@@ -182,7 +183,7 @@ def build_snapshot(
     run_date: str,
     meta: dict[str, Any],
     variants: dict[str, dict[str, Any]],
-    lof_rescues: list[dict[str, Any]],
+    lof_rescues: list[dict[str, Any]] | None,
     card_rows: list[dict[str, str]],
     hla_rows: list[dict[str, str]],
     pharmcat_rows: list[dict[str, str]],
@@ -193,7 +194,7 @@ def build_snapshot(
         "run_date": run_date,
         "meta": meta,
         "variants": {k: variants[k] for k in sorted(variants)},
-        "lof_rescues": {
+        "lof_rescues": None if lof_rescues is None else {
             r["variant_id"]: {"gene": r.get("gene", ""), "consequence": r.get("consequence", r.get("most_severe_consequence", ""))}
             for r in lof_rescues if r.get("variant_id")
         },
@@ -245,6 +246,8 @@ def _fill_defaults(snap: dict[str, Any]) -> dict[str, Any]:
     """Fill fields a snapshot of another readable schema may lack, and map VUS sub-tiers to VUS."""
     for key, default in (("label", ""), ("run_date", ""), ("meta", {}), ("variants", {}), ("lof_rescues", {}),
                          ("medication_card", {}), ("hla_associations", {}), ("pharmcat", {})):
+        if key == "lof_rescues" and key in snap and snap[key] is None:
+            continue  # null means Step 5 could not assess the scan; {} would read as "no candidates"
         if not isinstance(snap.get(key), type(default)):
             snap[key] = default
     for key, v in list(snap["variants"].items()):
@@ -419,8 +422,9 @@ def diff_snapshots(old: dict[str, Any], new: dict[str, Any], lookup: Lookup | No
             else:
                 rows.append(_row("dropped_finding", key, gene, _fmt_variant(a), "", "Not in this snapshot."))
 
+    # A null side was not assessed (VEP unavailable), so nothing in this section counts as added or removed
     ol, nl = old.get("lof_rescues", {}), new.get("lof_rescues", {})
-    for key in sorted(set(ol) ^ set(nl)):
+    for key in sorted(set(ol) ^ set(nl)) if ol is not None and nl is not None else ():
         v = nl.get(key) or ol.get(key)
         rows.append(_row("lof_rescue", key, v.get("gene", ""), "" if key in nl else "present",
                          "present" if key in nl else "", "new candidate" if key in nl else "no longer a candidate"))
@@ -492,6 +496,13 @@ def render_changes_report(label: str, old: dict[str, Any] | None, new: dict[str,
         srows = [r for r in rows if r["section"] == section]
         md.append(f"## {SECTION_TITLES[section]}")
         md.append("")
+        if section == "lof_rescue" and new.get("lof_rescues", {}) is None:
+            md += ["Unreported loss-of-function scan not assessed in this run (VEP unavailable).", ""]
+            continue
+        if section == "lof_rescue" and old.get("lof_rescues", {}) is None:
+            md += ["Unreported loss-of-function scan not assessed in the last run (VEP unavailable), so there is "
+                   "nothing to compare.", ""]
+            continue
         if not srows:
             md += ["No changes.", ""]
             continue
