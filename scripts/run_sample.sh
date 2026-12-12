@@ -28,10 +28,13 @@ if [[ ! -f "${SAMPLES_TSV}" ]]; then
   exit 1
 fi
 
+# awk joins the fields with the unit separator (0x1f), which is not IFS whitespace, so an empty field in samples.tsv
+# stays empty and the later columns keep their place (a tab separator would collapse them).
 # '|| true': read fails when the label is missing, and set -e would exit before the error message below.
 # The awk strips a trailing CR, so a samples.tsv saved with Windows line endings still gives a clean SV_VCF path.
-IFS=$'\t' read -r _lbl SAMPLE_ID SEX RAW_DIR SNP_VCF CNV_VCF SV_VCF < <(
-  awk -F'\t' -v target="${LABEL}" '{sub(/\r$/, "")} NR>1 && $1==target {print; exit}' "${SAMPLES_TSV}"
+IFS=$'\x1f' read -r _lbl SAMPLE_ID SEX RAW_DIR SNP_VCF CNV_VCF SV_VCF < <(
+  awk -F'\t' -v target="${LABEL}" '{sub(/\r$/, "")} NR>1 && $1==target {
+    out = $1; for (i = 2; i <= 7; i++) out = out "\037" $i; print out; exit }' "${SAMPLES_TSV}"
 ) || true
 
 if [[ -z "${SAMPLE_ID:-}" ]]; then
@@ -93,16 +96,31 @@ echo "============================================================"
 echo "Running pipeline for sample: ${LABEL} (${SAMPLE_ID}, sex=${SEX})"
 echo "Read-only source dir: ${RAW_DIR}"
 
+SNP_RECOPIED=0
 index_raw_vcf() {
   local tag="$1"
   local fname="$2"
   local raw_path="${RAW_DIR}/${fname}"
   local out_gz="${PROCESSED_DIR}/${tag}.vcf.gz"
   local header_file="${QC_DIR}/${tag}.header.txt"
+  local src_record="${out_gz}.src"  # "<mtime> <size>" of the source VCF when the local copy was made
 
-  if [[ -f "${out_gz}" && -f "${out_gz}.tbi" ]]; then
+  # The copy is reused only when the source's mtime and size match the record; a re-issued vendor VCF, or a copy
+  # made before the record existed, is re-copied.
+  local src_now="" reuse=0
+  [[ -r "${raw_path}" ]] && src_now="$(stat -c '%Y %s' "${raw_path}")"
+  if [[ -f "${out_gz}" && -f "${out_gz}.tbi" && -f "${src_record}" && -n "${src_now}" \
+        && "$(cat "${src_record}")" == "${src_now}" ]]; then
+    reuse=1
+  fi
+  if [[ "${reuse}" -eq 1 ]]; then
     echo "[${LABEL}:${tag}] Already indexed: ${out_gz}"
   else
+    if [[ -f "${out_gz}" ]]; then
+      echo "[${LABEL}:${tag}] Source VCF is new or changed (or has no recorded size and date); re-copying: ${out_gz}"
+      [[ "${tag}" == "snp_indel.genome" ]] && SNP_RECOPIED=1
+      rm -f "${out_gz}" "${out_gz}.tbi" "${header_file}"
+    fi
     if [[ ! -r "${raw_path}" ]]; then
       echo "ERROR: Cannot read ${raw_path}" >&2
       exit 1
@@ -120,6 +138,7 @@ index_raw_vcf() {
       bgzip -@ "${THREADS}" -c "${raw_path}" > "${out_gz}"
     fi
     tabix -f -p vcf "${out_gz}"
+    printf '%s\n' "${src_now}" > "${src_record}"
   fi
   bcftools index -s "${out_gz}" > "${QC_DIR}/${tag}.contigs.tsv"
 }
@@ -130,7 +149,7 @@ index_raw_vcf "sv" "${SV_VCF}"
 
 VAR_NORM="${PROCESSED_DIR}/snp_indel.variants.norm.vcf.gz"
 GVCF_IN="${PROCESSED_DIR}/snp_indel.genome.vcf.gz"
-if [[ "${FORCE_NORM}" -eq 1 || ! -f "${VAR_NORM}" || ! -f "${VAR_NORM}.tbi" ]]; then
+if [[ "${FORCE_NORM}" -eq 1 || "${SNP_RECOPIED}" -eq 1 || ! -f "${VAR_NORM}" || ! -f "${VAR_NORM}.tbi" ]]; then
   echo "[${LABEL}] Extracting variant-only VCF & running bcftools norm -> ${VAR_NORM}"
   # index_raw_vcf has already renamed any 'chr' contigs in GVCF_IN
   bcftools view --threads "${THREADS}" -r "${PRIMARY_CHROMS}" -e 'ALT="."' -Ou "${GVCF_IN}" \
