@@ -30,7 +30,9 @@ def _load_script_module(filename: str, mod_name: str):
 
 step8 = _load_script_module("08_couple_carrier_screen.py", "step8_w06_under_test")
 
-POSITIVE = "**very reassuring for potential offspring**"
+# The all-clear headline (owner decision D-5a, F-04)
+POSITIVE = ("No shared carrier gene, X-linked, mitochondrial or new ACMG finding in what this screen could check. "
+            "This lowers the risk but does not rule it out; section 5 lists what the screen cannot see.")
 NEW_LINE = "Some sections could not be fully assessed (listed below), so no overall statement is made."
 
 _REF_META = {"run_date": "2000-01-01", "clinvar_date": "c-date", "gencc_date": "g-date",

@@ -429,6 +429,97 @@ def _not_checked_rescue_row(
 
 
 NOT_ASSESSED_HEADLINE = "Some sections could not be fully assessed (listed below), so no overall statement is made."
+# D-5a: shown only when every section was assessed and nothing was found (see all_clear_blockers)
+ALL_CLEAR_HEADLINE = (
+    "No shared carrier gene, X-linked, mitochondrial or new ACMG finding in what this screen could check. "
+    "This lowers the risk but does not rule it out; section 5 lists what the screen cannot see."
+)
+NO_CONDITION = "condition not listed"
+
+
+def _partner_check_status(row: dict[str, Any]) -> str:
+    """One partner-check row: not_checked, vep_unavailable, review (rare coding variant or exonic SV found in the
+    partner), low_coverage (nothing found, but below Step 7's coverage cutoff) or cleared."""
+    if row.get("not_checked"):
+        return "not_checked"
+    if row.get("partner_vep_not_assessed"):
+        return "vep_unavailable"
+    if (row.get("partner_rare_coding_count") or 0) or (row.get("partner_exonic_sv_count") or 0):
+        return "review"
+    if float(row["partner_pct_ge_10x"]) < _step7.REDUCED_SENSITIVITY_PCT:
+        return "low_coverage"
+    return "cleared"
+
+
+def _condition_names(text: Any) -> list[str]:
+    """ClinVar CLNDN-style text ('Name_one|not_provided') as readable condition names, placeholders dropped."""
+    if text is None or (isinstance(text, float) and pd.isna(text)):
+        return []
+    out: list[str] = []
+    for part in str(text).split("|"):
+        name = part.replace("_", " ").strip()
+        if name and name.lower() not in ("not provided", "not specified", "see cases") and name not in out:
+            out.append(name)
+    return out
+
+
+def _named(items: list[tuple[str, str, Any]]) -> str:
+    """'*GENE*, Partner: condition' once per gene and partner, for a count line (D-5b); `items` are
+    (gene, partner text, condition text) tuples, and a gene's conditions are merged."""
+    grouped: dict[tuple[str, str], list[str]] = {}
+    for gene, who, cond in items:
+        names = grouped.setdefault((str(gene), who), [])
+        names.extend(n for n in _condition_names(cond) if n not in names)
+
+    def _cond(names: list[str]) -> str:
+        txt = " / ".join(names) or NO_CONDITION
+        return txt if len(txt) <= 80 else txt[:77].rstrip() + "..."
+
+    return "; ".join(f"*{g}*, {who}: {_cond(names)}" for (g, who), names in grouped.items())
+
+
+def _counted(items: list[tuple[str, str, Any]]) -> str:
+    """' (named items)' after a count, or '' when the count is 0."""
+    return f" ({_named(items)})" if items else ""
+
+
+def all_clear_blockers(
+    male_lbl: str,
+    fem_lbl: str,
+    shared_snv_matches: list[dict[str, Any]],
+    shared_sv_only: list[dict[str, Any]],
+    partner_rescue_rows: list[dict[str, Any]],
+    maternal_x_snv: list[dict[str, Any]],
+    maternal_x_sv: list[dict[str, Any]],
+    maternal_mt_snv: list[dict[str, Any]],
+    ad_acmg_hits: list[dict[str, Any]],
+    novel_acmg_lofs: list[dict[str, Any]],
+    male_x_snv: list[dict[str, Any]],
+    male_bam: dict[str, Any] | None,
+    fem_bam: dict[str, Any] | None,
+) -> list[str]:
+    """What was found that keeps ALL_CLEAR_HEADLINE off, as short names (empty: nothing found). Sections that
+    were not fully assessed are unassessed_sections()'s job and are checked before this."""
+    out: list[str] = []
+    if shared_snv_matches:
+        out.append("shared carrier gene")
+    if shared_recessive_repeat_loci(male_lbl, fem_lbl, male_bam, fem_bam):
+        out.append("shared recessive repeat locus")
+    if any(not s.get("is_known_polymorphic") for s in shared_sv_only):
+        out.append("shared exonic SV outside known polymorphic loci")
+    if any(_partner_check_status(r) == "review" for r in partner_rescue_rows):
+        out.append("rare coding variant or exonic SV in a partner-checked gene")
+    if maternal_x_snv or maternal_x_sv:
+        out.append("maternal X-linked")
+    if maternal_mt_snv:
+        out.append("maternal mitochondrial")
+    if male_x_snv:
+        out.append("male X-linked")
+    if ad_acmg_hits:
+        out.append("ACMG or dominant ClinVar hit")
+    if novel_acmg_lofs:
+        out.append("unreported ACMG loss-of-function candidate")
+    return out
 
 
 def unassessed_sections(
@@ -446,6 +537,8 @@ def unassessed_sections(
     for r in partner_rescue_rows:
         if r.get("not_checked"):
             out.append(f"Partner check: {r['gene']} in {r['checked_partner'].title()} ({r['not_checked']})")
+        elif _partner_check_status(r) == "low_coverage":
+            out.append(f"Partner check: {r['gene']} in {r['checked_partner'].title()} (not cleared: low coverage)")
     for lbl, bam in ((male_lbl, male_bam), (fem_lbl, fem_bam)):
         name = lbl.title()
         if not bam:
@@ -511,6 +604,54 @@ def vep_unavailable_sections(
     return out
 
 
+def load_pgx_card(rep_dir: Path) -> list[dict[str, Any]] | None:
+    """A partner's medication card rows (pgx_medication_card.tsv, as Steps 7, 10 and 11 last wrote it), or None."""
+    path = rep_dir / "pgx_medication_card.tsv"
+    if not path.exists():
+        return None
+    return pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False).to_dict("records")
+
+
+def _pgx_card_table(male_lbl: str, fem_lbl: str, cards: dict[str, list[dict[str, Any]] | None]) -> list[str]:
+    """Section 3B (D-5d): each gene's phenotype from each partner's medication card, not raw marker genotypes."""
+    m_name, f_name = male_lbl.title(), fem_lbl.title()
+    by_partner: dict[str, dict[str, list[str]]] = {}
+    drugs: dict[str, str] = {}
+    genes: list[str] = []
+    for lbl in (male_lbl, fem_lbl):
+        rows = cards.get(lbl) or []
+        by_gene: dict[str, list[str]] = {}
+        for r in rows:
+            gene = str(r.get("gene") or "").strip()
+            if not gene:
+                continue
+            if gene not in genes:
+                genes.append(gene)
+            pheno = str(r.get("phenotype") or "").strip() or "-"
+            if pheno not in by_gene.setdefault(gene, []):
+                by_gene[gene].append(pheno)
+            drugs.setdefault(gene, str(r.get("drugs") or "").strip())
+        by_partner[lbl] = by_gene
+    if not genes:
+        return ["_No medication card was found for either partner (Step 7 writes `pgx_medication_card.md`)._"]
+
+    def _cell(lbl: str, gene: str) -> str:
+        if not cards.get(lbl):
+            return "No medication card"
+        return md_cell(" / ".join(by_partner[lbl].get(gene) or ["Not on card"]))
+
+    out = [
+        "_Phenotypes as each partner's medication card (`pgx_medication_card.md`) gives them._",
+        "",
+        f"| Gene | {m_name} | {f_name} | Medicines |",
+        "|---|---|---|---|",
+    ]
+    out.extend(
+        f"| **{g}** | {_cell(male_lbl, g)} | {_cell(fem_lbl, g)} | {md_cell(drugs.get(g) or '-')} |" for g in genes
+    )
+    return out
+
+
 def render_plain_language_summary(
     male_lbl: str,
     fem_lbl: str,
@@ -531,10 +672,12 @@ def render_plain_language_summary(
     not_assessed_extra: list[str] | None = None,
     male_x_snv: list[dict[str, Any]] | None = None,
     heading: list[str] | None = None,
+    pgx_cards: dict[str, list[dict[str, Any]] | None] | None = None,
 ) -> str:
     """Auto-generate a clear, jargon-light summary synced to the live pipeline outputs.
 
-    `heading` (from couple_heading) replaces the bare title line: title, versions header and identity lines."""
+    `heading` (from couple_heading) replaces the bare title line: title, versions header and identity lines.
+    `pgx_cards` maps each partner label to their medication card rows (load_pgx_card), for section 3B."""
     m_name, f_name = male_lbl.title(), fem_lbl.title()
     male_x_snv = male_x_snv or []
     # The 25% list counts only genes with a recessive (or unknown) inheritance mode; the rest are named apart
@@ -571,7 +714,7 @@ def render_plain_language_summary(
         "",
         "> **Medical Disclaimer:** This is a research-grade bioinformatics summary prepared for personal education and discussion with a healthcare provider. "
         "It is **not** a clinical diagnostic test. Before making reproductive or medical decisions, any findings—and especially the known blind spots of standard "
-        "short-read whole-genome sequencing listed in Section 6—should be confirmed through a CLIA-certified clinical laboratory and reviewed with a physician or board-certified genetic counselor.",
+        "short-read whole-genome sequencing listed in Section 5—should be confirmed through a CLIA-certified clinical laboratory and reviewed with a physician or board-certified genetic counselor.",
         *_failed_run_note(failed_runs),
         "",
         "---",
@@ -585,9 +728,11 @@ def render_plain_language_summary(
         md.append(NOT_ASSESSED_HEADLINE)
         md.append("")
         md.extend(f"- {s}" for s in not_assessed)
-    elif (not shared_snv_matches and not shared_repeats and not maternal_x_snv and not maternal_mt_snv
-          and not novel_acmg_lofs and not male_x_snv):
-        md.append(f"Overall, the comparison between {m_name}'s and {f_name}'s whole-genome sequences is **very reassuring for potential offspring**:")
+    elif not all_clear_blockers(
+        male_lbl, fem_lbl, shared_snv_matches, shared_sv_only, partner_rescue_rows, maternal_x_snv, maternal_x_sv,
+        maternal_mt_snv, ad_acmg_hits, novel_acmg_lofs, male_x_snv, male_bam, fem_bam,
+    ):
+        md.append(f"**{ALL_CLEAR_HEADLINE}**")
     else:
         md.append(f"Summary of the joint comparison between {m_name}'s and {f_name}'s whole-genome sequences:")
 
@@ -615,8 +760,30 @@ def render_plain_language_summary(
         if n_vep_na
         else "AND scanned every coding exon and splice junction for any rare unreported mutation."
     )
+    # D-5b: every count line names the gene, the partner and the condition
+    both = f"{m_name} and {f_name}"
+
+    def _shared_items(matches: list[dict[str, Any]]) -> list[tuple[str, str, Any]]:
+        return [
+            (m["gene"], both, h.get("clndn"))
+            for m in matches
+            for h in [*(m.get(f"{male_lbl}_snv") or []), *(m.get(f"{fem_lbl}_snv") or [])] or [{}]
+        ]
+
+    def _hit_items(hits: list[dict[str, Any]], who: str | None = None) -> list[tuple[str, str, Any]]:
+        return [(h["gene"], who or str(h.get("partner", "")).title(), h.get("clndn")) for h in hits]
+
+    repeat_conditions = {
+        r["locus"]: r.get("condition")
+        for b in (male_bam, fem_bam) for r in ((b or {}).get("expansion_hunter") or {}).get("loci") or []
+    }
+    x_sv_items = [
+        (", ".join(g.strip() for g in str(s.get("cds_genes") or "").split(",") if g.strip()) or "no gene", f_name, None)
+        for s in maternal_x_sv
+    ]
     repeat_exec_note = (
-        f" **{len(shared_repeats)}** shared recessive repeat-expansion locus/loci found ({repeat_names}): "
+        f" **{len(shared_repeats)}** shared recessive repeat-expansion locus/loci found "
+        f"({_named([(m['gene'], both, repeat_conditions.get(m['gene'])) for m in shared_repeats])}): "
         "both partners have at least one expanded allele."
         if shared_repeats else ""
     )
@@ -627,20 +794,21 @@ def render_plain_language_summary(
         if shared_repeats else []
     )
     other_shared_note = (
-        f" {SHARED_NOT_RECESSIVE_HEADING}: " + ", ".join(f"*{m['gene']}*" for m in other_shared) + "."
+        f" {SHARED_NOT_RECESSIVE_HEADING}: " + _named(_shared_items(other_shared)) + "."
         if other_shared else ""
     )
-    male_x_genes = ", ".join(f"*{g}*" for g in sorted({str(h["gene"]) for h in male_x_snv}))
     male_x_snapshot_row = (
-        [f"| **Male Partner X-Linked Variants ({m_name})** | **{len(male_x_snv)} SNV** ({male_x_genes}) | "
+        [f"| **Male Partner X-Linked Variants ({m_name})** | **{len(male_x_snv)} SNV**{_counted(_hit_items(male_x_snv, m_name))} | "
          f"{MALE_X_LINKED_NOTE} |"]
         if male_x_snv else []
     )
     md.extend([
         "",
-        f"1. **Shared Recessive Disease Genes (25% Offspring Risk):** **{len(recessive_matches)}** shared SNV/indel or SNV+SV carrier gene(s) found.{repeat_exec_note}{other_shared_note} {sv_exec_note}",
-        f"2. **Maternal X-Linked & Mitochondrial Screening ({f_name}):** **{len(maternal_x_snv)}** X-linked SNV/indel(s), **{len(maternal_x_sv)}** X-linked exonic SV(s), and **{len(maternal_mt_snv)}** mitochondrial disease variant(s) found.",
-        f"3. **Medically Actionable ACMG SF {ACMG_SF_VERSION} ({len(ACMG_SF_GENES)} Genes) & Dominant Conditions:** **{len(ad_acmg_hits)}** ClinVar/conflicting hit(s) and **{len(novel_acmg_lofs)}** unreported rare loss-of-function candidate(s) found across both partners.",
+        f"1. **Shared Recessive Disease Genes (25% Offspring Risk):** **{len(recessive_matches)}** shared SNV/indel or SNV+SV carrier gene(s) found{_counted(_shared_items(recessive_matches))}.{repeat_exec_note}{other_shared_note} {sv_exec_note}",
+        f"2. **Maternal X-Linked & Mitochondrial Screening ({f_name}):** **{len(maternal_x_snv)}** X-linked SNV/indel(s){_counted(_hit_items(maternal_x_snv, f_name))}, "
+        f"**{len(maternal_x_sv)}** X-linked exonic SV(s){_counted(x_sv_items)}, and **{len(maternal_mt_snv)}** mitochondrial disease variant(s){_counted(_hit_items(maternal_mt_snv, f_name))} found.",
+        f"3. **Medically Actionable ACMG SF {ACMG_SF_VERSION} ({len(ACMG_SF_GENES)} Genes) & Dominant Conditions:** **{len(ad_acmg_hits)}** ClinVar/conflicting hit(s){_counted(_hit_items(ad_acmg_hits))} "
+        f"and **{len(novel_acmg_lofs)}** unreported rare loss-of-function candidate(s){_counted(_hit_items(novel_acmg_lofs))} found across both partners.",
         f"4. **Automatic False-Alarm Filtering:** **{len(filtered_artifacts)}** common sequencing artifact(s) / benign blood-group / legacy 0-star entries were automatically flagged and moved to Section 4 so they don't cause false alarm.",
         bam_exec_note,
         "",
@@ -708,16 +876,8 @@ def render_plain_language_summary(
         f"- **{f_name}:** `{f_apoe}`",
         "",
         "### B. Pharmacogenomics (Medication Processing — CPIC Tier-1 Markers)",
-        f"| Gene | Marker (rsID) | {m_name} | {f_name} | Clinical Note |",
-        "|---|---|---|---|---|",
     ])
-    for _, r in tm_merged[tm_merged["category"] == "pgx"].iterrows():
-        m_gt = _cell(r, male_lbl)
-        f_gt = _cell(r, fem_lbl)
-        # Show all PGx rows where either partner carries a variant or has no usable call, plus summarize key
-        # toxicity genes; a no-call cell has no "REF", so a low-depth reference call is not hidden
-        if "REF" not in m_gt or "REF" not in f_gt or r["gene"] in ("DPYD", "TPMT", "NUDT15", "CYP2D6"):
-            md.append(f"| **{r['gene']}** | {r['rsid']} | `{m_gt}` | `{f_gt}` | {r['description']} |")
+    md.extend(_pgx_card_table(male_lbl, fem_lbl, pgx_cards or {}))
 
     md.extend([
         "",
@@ -737,7 +897,7 @@ def render_plain_language_summary(
         "",
         "---",
         "",
-        "## 4. Technical False Alarms Automatically Ruled Out",
+        "## 4. Technical false alarms filtered out automatically",
         "",
     ])
     if filtered_artifacts:
@@ -835,14 +995,6 @@ def render_plain_language_summary(
             "- **Pharmacogenomics (*CYP2D6*):** Standard VCFs detect `*4` (`rs3892097`) but cannot detect whole-gene deletions/duplications or *CYP2D7* hybrids; once BAM/CRAM files are added, Cyrius can resolve full *CYP2D6* star alleles.",
         ])
 
-    md.extend([
-        "",
-        "### Annual Checkup Workflow",
-        "To refresh this entire analysis once a year with the latest ClinVar & GenCC clinical databases, run:",
-        "```bash",
-        "bash scripts/run_annual_checkup.sh --refresh-refs",
-        "```",
-    ])
     return "\n".join(md) + "\n"
 
 
@@ -1431,6 +1583,8 @@ def main() -> None:
             f"Genetic Carrier Screening & Genome Comparison Summary ({male_lbl.title()} & {fem_lbl.title()})",
             partners, ref_meta["run_date"],
         ),
+        # Read fresh, so a --from-existing-json re-render shows the card as Steps 10 and 11 last left it
+        pgx_cards={lbl: load_pgx_card(rep) for lbl, rep in partners},
     )
     plain_path = out_dir / "plain_language_summary.md"
     plain_path.write_text(plain_md, encoding="utf-8")
