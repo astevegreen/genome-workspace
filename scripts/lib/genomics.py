@@ -42,6 +42,18 @@ def parse_info_str(val: Any) -> str:
     return str(val)
 
 
+# ClinVar CLNSIG terms Step 4 files as RISK_OR_DRUG and Step 7 tables as risk/protective rows (lower case; matched as
+# substrings). The 2024 risk-allele terms Established_risk_allele and Likely_risk_allele are in (D-17);
+# Uncertain_risk_allele is left out on purpose, and neither entry is a substring of it.
+CLINVAR_RISK_TERMS: tuple[str, ...] = (
+    "risk_factor",
+    "protective",
+    "association",
+    "established_risk_allele",
+    "likely_risk_allele",
+)
+
+
 def classify_clnsig(clnsig_str: str, clnsigconf_str: str = "") -> str | None:
     """Classify a ClinVar CLNSIG string into 'PLP', 'CONFLICTING_PLP', 'RISK_OR_DRUG', or None."""
     low = clnsig_str.lower()
@@ -53,7 +65,7 @@ def classify_clnsig(clnsig_str: str, clnsigconf_str: str = "") -> str | None:
             return "PLP"
     if "conflicting" in low and "pathogenic" in clnsigconf_str.lower():
         return "CONFLICTING_PLP"
-    if any(k in low for k in ("drug_response", "risk_factor", "protective", "association")):
+    if "drug_response" in low or any(k in low for k in CLINVAR_RISK_TERMS):
         return "RISK_OR_DRUG"
     return None
 

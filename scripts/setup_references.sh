@@ -192,7 +192,7 @@ fi
 if [[ ! -f "${CLINVAR_CLINICAL}" || ! -f "${CLINVAR_CLINICAL}.tbi" ]]; then
   echo "[3/4] Building compact ClinVar clinical subset (P/LP, Conflicting, Risk/Drug)..."
   gzip -dc "${CLINVAR_NORM}" \
-    | awk '/^#/ || $8 ~ /(Pathogenic|pathogenic|Conflicting|drug_response|risk_factor|protective|association)/' \
+    | awk '/^#/ || $8 ~ /(Pathogenic|pathogenic|Conflicting|drug_response|risk_factor|protective|association|Established_risk_allele|Likely_risk_allele)/' \
     | bgzip -@ "${THREADS}" -c > "${CLINVAR_CLINICAL}"
   tabix -f -p vcf "${CLINVAR_CLINICAL}"
   echo "[3/4] Compact ClinVar clinical records: $(bcftools index -n "${CLINVAR_CLINICAL}")"
