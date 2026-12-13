@@ -30,6 +30,22 @@ def qc_triplet(r: Any) -> str:
     return "/".join(qc_value(r.get(k)) for k in ("dp", "gq", "ab"))
 
 
+def count_phrase(n: int, singular: str, plural: str) -> str:
+    """'1 finding', '2 findings', '0 findings'."""
+    return f"{n} {singular if n == 1 else plural}"
+
+
+def bottom_line(parts: list[str]) -> list[str]:
+    """The "Bottom line" block at the top of a report (D-16): one line of counts, each pointing to its section."""
+    return [f"**Bottom line:** {'; '.join(parts)}.", ""]
+
+
+def sections_ref(sections: list[str]) -> str:
+    """'(section 8)' or '(sections 1, 3)': the sections a bottom-line count points to, in first-seen order."""
+    unique = list(dict.fromkeys(sections))
+    return f"({'section' if len(unique) == 1 else 'sections'} {', '.join(unique)})"
+
+
 def condition_cell(clndn: Any, limit: int = 80) -> str:
     """ClinVar condition names (CLNDN, "|"-separated) for a table cell, joined with "; ".
 

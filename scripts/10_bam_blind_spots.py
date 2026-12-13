@@ -53,6 +53,7 @@ from lib.pgx import (
     render_pgx_medication_card,
 )
 from lib.alignment import caller_cram_problem, is_cram, open_alignment, t1k_input_bam
+from lib.report_md import bottom_line, count_phrase, sections_ref
 from lib.ugt1a1 import analyze_ta_repeat, counts_label
 
 REPO_ROOT = SCRIPT_DIR.parent
@@ -1131,6 +1132,38 @@ def check_candidate_phasing(
     return results
 
 
+def step10_bottom_line(
+    eh_res: dict[str, Any],
+    smn_res: dict[str, Any],
+    cyrius_res: dict[str, Any],
+    hla_res: dict[str, Any] | None,
+    ugt_res: dict[str, Any] | None,
+) -> list[str]:
+    """The Step 10 report's bottom line (D-16). Areas not fully checked: each caller section whose result is not OK
+    (SMN 1, CYP2D6 2, repeats 3, HLA 6, UGT1A1 8, which includes a UGT1A1 no-call), plus each repeat locus with no
+    call. Section 7 is read from section 6's typing, so it is not counted again."""
+    eh_ok = eh_res.get("status") == "OK"
+    sections: list[str] = []
+    areas = 0
+    for section, res in (("1", smn_res), ("2", cyrius_res), ("3", eh_res), ("6", hla_res), ("8", ugt_res)):
+        if (res or {}).get("status") != "OK":
+            areas += 1
+            sections.append(section)
+    n_no_call = int(eh_res.get("n_no_call") or 0) if eh_ok else 0
+    if n_no_call:
+        areas += n_no_call
+        sections.append("3")
+    parts = []
+    if eh_ok:
+        n_flagged = int(eh_res.get("n_flagged") or 0)
+        parts.append(f"{count_phrase(n_flagged, 'repeat locus', 'repeat loci')} outside the normal range (section 3)")
+    not_checked = f"{count_phrase(areas, 'area', 'areas')} not fully checked"
+    if sections:
+        not_checked += f" {sections_ref(sorted(set(sections), key=int))}"
+    parts.append(not_checked)
+    return bottom_line(parts)
+
+
 def render_bam_report(
     sample_label: str,
     bam_path: Path,
@@ -1190,6 +1223,7 @@ def render_bam_report(
         "> **Clinical Disclaimer:** Research-grade BAM bioinformatics analysis (ExpansionHunter, SMNCopyNumberCaller, Cyrius, T1K). "
         "Confirm any actionable or reproductive finding via a CLIA-certified clinical laboratory before medical decisions.",
         "",
+        *step10_bottom_line(eh_res, smn_res, cyrius_res, hla_res, ugt_res),
         "## 1. Spinal Muscular Atrophy (*SMN1* / *SMN2* Exon 7 & 2+0 Silent Carrier)",
         *stored_note("smn"),
     ]
