@@ -58,7 +58,7 @@ from lib.pgx import (
     interpret_pgx_profile,
     render_pgx_medication_card,
 )
-from lib.report_md import condition_cell, md_cell, qc_triplet
+from lib.report_md import bottom_line, condition_cell, count_phrase, md_cell, qc_triplet
 from lib.identity import IDENTITY_FAILED_PREFIX as IDENTITY_FAILED_PREFIX  # re-exported for the tests
 from lib.versions import report_heading
 
@@ -464,6 +464,17 @@ def table_rows_note(shown: int, total: int, tsv_name: str, empty_text: str = "_N
     return []
 
 
+def deep_dive_bottom_line(n_exonic_sv: int, n_low_cov: int, n_drug: int, n_risk: int) -> list[str]:
+    """The deep dive's bottom line (D-16): the counts behind sections 1, 2, 4 and 5."""
+    return bottom_line([
+        f"{count_phrase(n_exonic_sv, 'coding-exon CNV/SV overlap', 'coding-exon CNV/SV overlaps')} in clinical genes (section 1)",
+        f"{count_phrase(n_low_cov, 'gene', 'genes')} not fully checked (section 2)",
+        f"{count_phrase(n_drug, 'ClinVar drug-response hit', 'ClinVar drug-response hits')} (section 4)",
+        f"{count_phrase(n_risk, 'ClinVar risk-factor or protective hit', 'ClinVar risk-factor or protective hits')} "
+        "(section 5)",
+    ])
+
+
 def _render_marker_table(rows: list[dict[str, Any]]) -> list[str]:
     lines = [
         "| Gene | rsID | Locus (GRCh38) | Status | Genotype | DP | GQ | AB | Description |",
@@ -579,6 +590,7 @@ def main() -> None:
         f"**Run Date:** {ref_meta['run_date']} | **ClinVar:** {ref_meta['clinvar_date']} | "
         f"**GenCC:** {ref_meta['gencc_date']} | **ACMG SF:** {ref_meta['acmg_sf_version']} | **GENCODE:** {ref_meta['gencode_release']}",
         "",
+        *deep_dive_bottom_line(len(exonic_svs), len(low_cov), len(drug_df), len(risk_df)),
         f"## 1. Coding-Exon (GENCODE v46 CDS) CNV & SV Clinical Overlaps",
         f"- **Retained coding-exon overlaps in ClinVar P/LP / ACMG SF {ACMG_SF_VERSION} genes:** **{len(exonic_svs)}**{gene_body_note}.",
         "",
