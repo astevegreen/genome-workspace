@@ -136,8 +136,9 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
         Done (#45).
       - [x] ExpansionHunter `NO_CALL` loci count towards "outside normal range". (xfail) Recommend: count them separately.
         Done (#45).
-      - [ ] Unchecked: whether the GRCh38 catalog names the locus `NOTCH2NLC` where the script has `NOTCH2NL`
-        (`10_bam_blind_spots.py` still keys the locus as `NOTCH2NL`).
+      - [x] Unchecked: whether the GRCh38 catalog names the locus `NOTCH2NLC` where the script has `NOTCH2NL`.
+        Checked 12 Dec (W-34): ExpansionHunter v5.0.0's `grch38` and `hg38` catalogs both use `LocusId` `NOTCH2NL`,
+        the key `10_bam_blind_spots.py` uses, so the row matches.
       - [ ] Unchecked: whether RFC1 should be classified by repeat size alone (its note says it is motif-dependent;
         the report adds a motif caveat when an allele is expanded).
       - [x] Step 10 writes `hla_disease_associations.tsv` only when there are associations and never deletes an old one.
