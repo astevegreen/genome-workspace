@@ -3,8 +3,10 @@
 Step 13: annual snapshot and "what changed since the last run" report.
   1. Looks up every carried variant in the full normalized ClinVar and keeps those classed P, LP, P/LP,
      conflicting or VUS (with VariationID, review status, stars, condition, genotype and call QC).
-  2. Adds Step 5's LoF candidates, the Step 7 medication card, Step 10 HLA associations and Step 11 PharmCAT calls,
-     and writes data/snapshots/<label>/<run_date>.json (gitignored; one per run date, --force to overwrite).
+  2. Adds Step 5's LoF candidates, the Step 7 medication card, Step 10 HLA associations, repeat, SMN and SV results
+     and Step 11 PharmCAT calls, and writes data/snapshots/<label>/<run_date>.json (gitignored; one per run date).
+     A same-day re-run rebuilds that file and keeps the one it replaces as <run_date>.json.prev (then .prev.2,
+     .prev.3, ...): nothing is deleted. --force is accepted but no longer needed.
   3. Diffs it against the latest earlier snapshot and writes results/reports/<label>/changes_since_last_run.{md,tsv}.
 Run by run_annual_checkup.sh after every sample. To compare two snapshot files directly:
   13_annual_snapshot.py --sample <label> --old A.json --new B.json [--out-dir DIR]
@@ -29,17 +31,16 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from lib.genomics import get_reference_metadata, parse_info_str
-from lib.identity import bam_results_usable, load_identity_qc
+from lib.identity import bam_results_usable, load_bam_results, load_identity_qc
 from lib.versions import collect_versions
 from lib.snapshot import (
     build_snapshot,
     clinvar_class,
     diff_snapshots,
     is_tracked,
+    keep_previous_copy,
     load_previous_snapshot,
     load_snapshot,
-    snapshot_failed,
-    try_load_snapshot,
     render_changes_report,
     variant_entry,
     write_snapshot,
@@ -176,7 +177,9 @@ def write_report(label: str, out_dir: Path, old: dict | None, new: dict, rows: l
 def main() -> None:
     parser = argparse.ArgumentParser(description="Annual snapshot and 'what changed since last run' report")
     parser.add_argument("--sample", required=True, help="Sample label from config/samples.tsv")
-    parser.add_argument("--force", action="store_true", help="Overwrite today's snapshot if it exists")
+    parser.add_argument("--force", action="store_true",
+                        help="Redundant, kept so existing calls still work: every run rebuilds today's snapshot "
+                             "(an earlier one from today is kept as <date>.json.prev)")
     parser.add_argument("--old", type=Path, help="Diff only: earlier snapshot JSON")
     parser.add_argument("--new", type=Path, help="Diff only: later snapshot JSON")
     parser.add_argument("--out-dir", type=Path, help="Diff only: where to write the report (default: the sample's reports)")
@@ -209,58 +212,52 @@ def main() -> None:
     run_date = datetime.date.today().isoformat()
     snap_dir = REPO_ROOT / "data" / "snapshots" / label
     snap_path = snap_dir / f"{run_date}.json"
-    existing = try_load_snapshot(snap_path) if snap_path.exists() and not args.force else None
-    if existing is not None and snapshot_failed(existing) and not args.run_failed:
-        # A failed run's snapshot must not stand in for a good re-run: build today's snapshot again.
-        print(f"[{label}] Snapshot {snap_path.name} is from a failed run; building it again.")
-        existing = None
-    if existing is not None:
-        print(f"[{label}] Snapshot {snap_path.name} already exists (use --force to overwrite); re-writing the report from it.")
-        new = existing
-    else:
-        print(f"[{label}] Looking up carried variants in the full ClinVar (P/LP, conflicting, VUS)...")
-        with tempfile.TemporaryDirectory(dir=proc_dir) as tmp:
-            variants = extract_tracked_variants(var_vcf, clinvar_vcf, Path(tmp))
-        qc_rows = read_tsv(rep_dir / "carrier_screening_plp_enriched.tsv") + read_tsv(rep_dir / "snp_indel_conflicting_plp.tsv")
-        for r in qc_rows:
-            v = variants.get(r.get("variant_id", ""))
-            if v is not None:
-                v["qc_tier"] = r.get("qc_tier", "") or v["qc_tier"]
-                v["artifact_flag"] = r.get("artifact_flag", "") or v["artifact_flag"]
-        enriched = rep_dir / "carrier_screen_enriched.json"
-        step5 = json.loads(enriched.read_text(encoding="utf-8")) if enriched.exists() else {}
-        # None (stored as null) when VEP was unavailable for any candidate call: "not assessed", not "none"
-        lof = (step5.get("novel_acmg_lof", [])
-               if step5.get("novel_acmg_lof_status", "assessed") == "assessed" else None)
-        refs = get_reference_metadata(ref_dir)
-        identity = load_identity_qc(rep_dir) or {}
-        bam_usable = bam_results_usable(rep_dir)
-        meta = {
-            "clinvar_date": refs.get("clinvar_date", ""),
-            "gencc_date": refs.get("gencc_date", ""),
-            "acmg_sf_version": refs.get("acmg_sf_version", ""),
-            "pharmcat_version": pharmcat_version(rep_dir),
-            "git_commit": git_commit(),
-            "versions": collect_versions(REPO_ROOT, reference_dir=ref_dir),  # tool and data versions (W-23)
-            # Step 11 renames the old result to .stale before it starts and removes that once it succeeds
-            "pharmcat_failed": (rep_dir / "pharmcat_crosscheck.tsv.stale").exists(),
-            "run_failed": args.run_failed,
-            # What run_sample.sh recorded for each step of this run; absent when it wrote no run_status.json
-            **({"run_status": rs} if (rs := load_run_status(REPO_ROOT / "results" / label / "run_status.json")) else {}),
-            "identity_qc": identity.get("status", "") if bam_usable else "FAIL",  # an unreadable QC file is a FAIL
-        }
-        new = build_snapshot(
-            label, run_date, meta, variants, lof,
-            card_rows=read_tsv(rep_dir / "pgx_medication_card.tsv"),
-            # Step 10 (BAM) results: kept out after an identity failure, as in Steps 7, 8 and 11
-            hla_rows=read_tsv(rep_dir / "hla_disease_associations.tsv") if bam_usable else [],
-            pharmcat_rows=read_tsv(rep_dir / "pharmcat_crosscheck.tsv"),
-        )
-        write_snapshot(snap_path, new)
-        print(f"[{label}] Snapshot written: {snap_path} ({len(variants)} tracked variants)")
+    # Every run rebuilds today's snapshot; one it replaces (an earlier run today) is kept as a numbered .prev copy
+    print(f"[{label}] Looking up carried variants in the full ClinVar (P/LP, conflicting, VUS)...")
+    with tempfile.TemporaryDirectory(dir=proc_dir) as tmp:
+        variants = extract_tracked_variants(var_vcf, clinvar_vcf, Path(tmp))
+    qc_rows = read_tsv(rep_dir / "carrier_screening_plp_enriched.tsv") + read_tsv(rep_dir / "snp_indel_conflicting_plp.tsv")
+    for r in qc_rows:
+        v = variants.get(r.get("variant_id", ""))
+        if v is not None:
+            v["qc_tier"] = r.get("qc_tier", "") or v["qc_tier"]
+            v["artifact_flag"] = r.get("artifact_flag", "") or v["artifact_flag"]
+    enriched = rep_dir / "carrier_screen_enriched.json"
+    step5 = json.loads(enriched.read_text(encoding="utf-8")) if enriched.exists() else {}
+    # None (stored as null) when VEP was unavailable for any candidate call: "not assessed", not "none"
+    lof = (step5.get("novel_acmg_lof", [])
+           if step5.get("novel_acmg_lof_status", "assessed") == "assessed" else None)
+    refs = get_reference_metadata(ref_dir)
+    identity = load_identity_qc(rep_dir) or {}
+    bam_usable = bam_results_usable(rep_dir)
+    meta = {
+        "clinvar_date": refs.get("clinvar_date", ""),
+        "gencc_date": refs.get("gencc_date", ""),
+        "acmg_sf_version": refs.get("acmg_sf_version", ""),
+        "pharmcat_version": pharmcat_version(rep_dir),
+        "git_commit": git_commit(),
+        "versions": collect_versions(REPO_ROOT, reference_dir=ref_dir),  # tool and data versions (W-23)
+        # Step 11 renames the old result to .stale before it starts and removes that once it succeeds
+        "pharmcat_failed": (rep_dir / "pharmcat_crosscheck.tsv.stale").exists(),
+        "run_failed": args.run_failed,
+        # What run_sample.sh recorded for each step of this run; absent when it wrote no run_status.json
+        **({"run_status": rs} if (rs := load_run_status(REPO_ROOT / "results" / label / "run_status.json")) else {}),
+        "identity_qc": identity.get("status", "") if bam_usable else "FAIL",  # an unreadable QC file is a FAIL
+    }
+    new = build_snapshot(
+        label, run_date, meta, variants, lof,
+        card_rows=read_tsv(rep_dir / "pgx_medication_card.tsv"),
+        # Step 10 (BAM) results: kept out after an identity failure, as in Steps 7, 8 and 11
+        hla_rows=read_tsv(rep_dir / "hla_disease_associations.tsv") if bam_usable else [],
+        pharmcat_rows=read_tsv(rep_dir / "pharmcat_crosscheck.tsv"),
+        # Step 10's repeat, SMN and SV results; None (not assessed) after an identity failure or with no Step 10
+        step10=load_bam_results(rep_dir),
+    )
+    if (kept := keep_previous_copy(snap_path)) is not None:
+        print(f"[{label}] Replacing today's snapshot; the earlier one is kept as {kept.name}")
+    write_snapshot(snap_path, new)
+    print(f"[{label}] Snapshot written: {snap_path} ({len(variants)} tracked variants)")
 
-    if args.run_failed:
-        new["meta"]["run_failed"] = True  # also when today's snapshot already existed
     previous = load_previous_snapshot(snap_dir, run_date)  # skips failed and unreadable snapshots
     prev_path, old = previous if previous else (None, None)
     rows = diff_snapshots(old, new, make_lookup(var_vcf, clinvar_vcf)) if old else []

@@ -7,6 +7,9 @@ A snapshot is one JSON file per sample per annual run, in data/snapshots/<label>
   - lof_rescues: Step 5's unreported ACMG loss-of-function candidates, or null when Step 5 could not assess them
     (Ensembl VEP unavailable); null is "not assessed", never "none"
   - medication_card, hla_associations, pharmcat: the per-gene / per-trait calls of Steps 7, 10 and 11
+  - repeats, smn, sv_verification: Step 10's BAM results (repeat sizes, SMN1/SMN2 copy number, coding-exon SV
+    checks), read from bam_blind_spots.json; null when Step 10 gave no result or the identity QC failed, and
+    absent from snapshots written before they were recorded (both read as "nothing to compare")
 
 The snapshot holds each variant's class as ClinVar gave it that year, so ClinVar can be refreshed in place between
 runs. Benign / likely benign variants are not tracked; one that turns P/LP appears as a new finding.
@@ -51,7 +54,12 @@ SECTION_ORDER = (
     "medication_card",
     "hla",
     "pharmcat",
+    "repeats",
+    "smn",
+    "sv_verification",
 )
+# Step 10 (BAM) sections: null on either side means "not assessed / not recorded", so nothing is compared
+STEP10_SECTIONS = ("repeats", "smn", "sv_verification")
 SECTION_TITLES = {
     "reclassification": "ClinVar reclassifications of carried variants",
     "new_finding": "New findings",
@@ -61,6 +69,9 @@ SECTION_TITLES = {
     "medication_card": "Medication card",
     "hla": "HLA disease associations",
     "pharmcat": "PharmCAT calls",
+    "repeats": "Repeat expansions (Step 10, BAM)",
+    "smn": "SMN1/SMN2 copy number (Step 10, BAM)",
+    "sv_verification": "Coding-exon SV checks (Step 10, BAM)",
 }
 
 
@@ -187,7 +198,9 @@ def build_snapshot(
     card_rows: list[dict[str, str]],
     hla_rows: list[dict[str, str]],
     pharmcat_rows: list[dict[str, str]],
+    step10: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """step10: Step 10's bam_blind_spots.json payload, or None when there is none or it must not be used."""
     return {
         "schema_version": SCHEMA_VERSION,
         "label": label,
@@ -214,7 +227,79 @@ def build_snapshot(
             }
             for r in pharmcat_rows if r.get("gene")
         },
+        **step10_sections(step10),
     }
+
+
+def _sv_verdict(verdict: Any) -> str:
+    """An SV verdict in today's wording: CONFIRMED_* from a Step 10 run before D-8d reads DEPTH_SUPPORTS_*."""
+    v = str(verdict or "")
+    return "DEPTH_SUPPORTS_" + v.removeprefix("CONFIRMED_") if v.startswith("CONFIRMED_") else v
+
+
+def _str(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
+def step10_sections(payload: dict[str, Any] | None) -> dict[str, dict[str, dict[str, str]] | None]:
+    """The repeats, smn and sv_verification snapshot sections from a bam_blind_spots.json payload.
+
+    Each is None when that part has no result (no payload, or the caller did not finish with status OK), so
+    "not assessed" never reads as "nothing found".
+    """
+    p = payload if isinstance(payload, dict) else {}
+    eh, smn, svs = p.get("expansion_hunter"), p.get("smn"), p.get("sv_verification")
+    repeats = None
+    if isinstance(eh, dict) and eh.get("status") == "OK" and isinstance(eh.get("loci"), list):
+        repeats = {
+            str(r["locus"]): {
+                "genotype": _str(r.get("genotype")),
+                "classification": _str(r.get("classification")),
+                "alleles_expanded": _str(r.get("alleles_expanded")),
+                "borderline": _str(r.get("borderline")),
+            }
+            for r in eh["loci"] if isinstance(r, dict) and r.get("locus")
+        }
+    smn_sec = None
+    if isinstance(smn, dict) and smn.get("status") == "OK":
+        smn_sec = {"SMN1/SMN2": {
+            "smn1_cn": _str(smn.get("smn1_cn")),
+            "smn2_cn": _str(smn.get("smn2_cn")),
+            # The verdict word only (e.g. SMA_CARRIER); the rest of the text repeats the copy numbers
+            "call": _str(smn.get("interpretation")).split(" ", 1)[0],
+        }}
+    sv_sec = None
+    if isinstance(svs, list):
+        sv_sec = {
+            f"{r.get('chrom', '')}:{r.get('start', '')}-{r.get('end', '')} {r.get('svtype', '')}": {
+                "genes": _str(r.get("cds_genes")),
+                "gt_or_cn": _str(r.get("gt_or_cn")),
+                "bam_verdict": _sv_verdict(r.get("bam_verdict")),
+            }
+            for r in svs if isinstance(r, dict)
+        }
+    return {"repeats": repeats, "smn": smn_sec, "sv_verification": sv_sec}
+
+
+def keep_previous_copy(path: Path) -> Path | None:
+    """Copy an existing snapshot aside before it is replaced; return the copy's path, or None if there is none.
+
+    The first copy is <date>.json.prev, later ones <date>.json.prev.2, .prev.3, ...: no earlier copy is ever
+    overwritten or deleted. None of these names end in .json, so they are never compared against.
+    """
+    path = Path(path)
+    if not path.exists():
+        return None
+    data = path.read_bytes()
+    n = 1
+    while True:
+        dest = path.with_name(path.name + (".prev" if n == 1 else f".prev.{n}"))
+        try:
+            with open(dest, "xb") as fh:  # exclusive create: never replaces an earlier copy
+                fh.write(data)
+            return dest
+        except FileExistsError:
+            n += 1
 
 
 def write_snapshot(path: Path, snap: dict[str, Any]) -> None:
@@ -250,6 +335,10 @@ def _fill_defaults(snap: dict[str, Any]) -> dict[str, Any]:
             continue  # null means Step 5 could not assess the scan; {} would read as "no candidates"
         if not isinstance(snap.get(key), type(default)):
             snap[key] = default
+    for key in STEP10_SECTIONS:
+        # Absent (a snapshot from before they were recorded) or malformed: None, "nothing to compare"
+        if not isinstance(snap.get(key), dict):
+            snap[key] = None
     for key, v in list(snap["variants"].items()):
         if not isinstance(v, dict):
             del snap["variants"][key]
@@ -379,6 +468,29 @@ def _explain_removed(rows: list[dict[str, str]], meta: dict[str, Any]) -> list[d
     return rows
 
 
+def _subtier_of(v: dict[str, Any] | None) -> str:
+    """The VUS sub-tier of a stored variant whose class is VUS, or ''."""
+    if not v or canonical_class(v.get("class", "")) != "VUS":
+        return ""
+    return v.get("vus_subtier") or vus_subtier(v.get("class", "")) or vus_subtier(v.get("clnsig", ""))
+
+
+def _subtier_note(a: dict[str, Any] | None, b: dict[str, Any] | None) -> str:
+    """The VUS sub-tier note of a row: the sub-tier reads as VUS in the comparison, and is shown here."""
+    sa, sb = _subtier_of(a), _subtier_of(b)
+    if sa and sb and sa != sb:
+        return f"VUS sub-tier: {sa} → {sb}"
+    if sb:
+        return f"VUS sub-tier: {sb}"
+    if sa:
+        return f"VUS sub-tier last run: {sa}"
+    return ""
+
+
+def _with_note(note: str, extra: str) -> str:
+    return f"{note}; {extra}" if note and extra else note or extra
+
+
 Lookup = Callable[[str], dict[str, Any]]
 
 
@@ -394,33 +506,41 @@ def diff_snapshots(old: dict[str, Any], new: dict[str, Any], lookup: Lookup | No
     for key in sorted(set(ov) | set(nv)):
         a, b = ov.get(key), nv.get(key)
         gene = (b or a or {}).get("gene", "")
+        sub_note = _subtier_note(a, b)
         if a and b:
             ca, cb = canonical_class(a["class"]), canonical_class(b["class"])
+            sa, sb = _subtier_of(a), _subtier_of(b)
             if ca != cb:
                 rows.append(_row("reclassification", key, gene, _fmt_variant(a), _fmt_variant(b),
-                                 b.get("condition", ""), class_direction(ca, cb)))
-            elif a.get("stars") != b.get("stars") or a.get("review_status") != b.get("review_status"):
+                                 _with_note(b.get("condition", ""), sub_note), class_direction(ca, cb)))
+            elif (a.get("stars") != b.get("stars") or a.get("review_status") != b.get("review_status")
+                  or (sa and sb and sa != sb)):
+                # A VUS sub-tier change alone is listed here, with the class unchanged, never as a reclassification.
+                # A sub-tier on one side only (ClinVar releases before sub-tiers) is not a change.
                 rows.append(_row("review_status", key, gene, f"{a.get('review_status', '')} ({_stars(a.get('stars'))})",
-                                 f"{b.get('review_status', '')} ({_stars(b.get('stars'))})", canonical_class(b["class"]),
+                                 f"{b.get('review_status', '')} ({_stars(b.get('stars'))})",
+                                 _with_note(canonical_class(b["class"]), sub_note),
                                  stars_direction(a.get("stars") or 0, b.get("stars") or 0)))
         elif b:
-            rows.append(_row("new_finding", key, gene, "", _fmt_variant(b),
-                             "Not tracked last run (then benign or likely benign, absent from ClinVar, or not called)."
-                             + (f" {b['condition']}" if b.get("condition") else "")))
+            rows.append(_row("new_finding", key, gene, "", _fmt_variant(b), _with_note(
+                "Not tracked last run (then benign or likely benign, absent from ClinVar, or not called)."
+                + (f" {b['condition']}" if b.get("condition") else ""), sub_note)))
         else:
             info = lookup(key) if lookup else None
             if info and info.get("carried") and info.get("class"):
                 cls = info["class"]
                 rows.append(_row("reclassification", key, gene, _fmt_variant(a), f"{cls} (now untracked)",
-                                 a.get("condition", ""), class_direction(canonical_class(a["class"]), canonical_class(cls))))
+                                 _with_note(a.get("condition", ""), sub_note),
+                                 class_direction(canonical_class(a["class"]), canonical_class(cls))))
             elif info and info.get("carried"):
                 rows.append(_row("dropped_finding", key, gene, _fmt_variant(a), "",
-                                 "Still carried, but no longer in ClinVar."))
+                                 _with_note("Still carried, but no longer in ClinVar.", sub_note)))
             elif info is not None:
-                rows.append(_row("dropped_finding", key, gene, _fmt_variant(a), "",
-                                 "Not called in this run's VCF: check call quality or what changed in the pipeline."))
+                rows.append(_row("dropped_finding", key, gene, _fmt_variant(a), "", _with_note(
+                    "Not called in this run's VCF: check call quality or what changed in the pipeline.", sub_note)))
             else:
-                rows.append(_row("dropped_finding", key, gene, _fmt_variant(a), "", "Not in this snapshot."))
+                rows.append(_row("dropped_finding", key, gene, _fmt_variant(a), "",
+                                 _with_note("Not in this snapshot.", sub_note)))
 
     # A null side was not assessed (VEP unavailable), so nothing in this section counts as added or removed
     ol, nl = old.get("lof_rescues", {}), new.get("lof_rescues", {})
@@ -435,6 +555,16 @@ def diff_snapshots(old: dict[str, Any], new: dict[str, Any], lookup: Lookup | No
                           ("genotype", "tier"))
     rows += _dict_changes("pharmcat", old.get("pharmcat", {}), new.get("pharmcat", {}),
                           ("diplotype", "phenotype"))
+    step10_fields = {"repeats": ("genotype", "classification"), "smn": ("smn1_cn", "smn2_cn", "call"),
+                     "sv_verification": ("gt_or_cn", "bam_verdict")}
+    for section in STEP10_SECTIONS:
+        o, n = old.get(section), new.get(section)
+        if isinstance(o, dict) and isinstance(n, dict):
+            srows = _dict_changes(section, o, n, step10_fields[section])
+            if section == "sv_verification":
+                for r in srows:
+                    r["gene"] = (n.get(r["key"]) or o.get(r["key"]) or {}).get("genes", "")
+            rows += srows
     _explain_removed(rows, new.get("meta", {}))
 
     dir_order = {"up": 0, "lateral": 1, "down": 2, "": 3}
@@ -458,7 +588,8 @@ def render_changes_report(label: str, old: dict[str, Any] | None, new: dict[str,
             *([_RUN_FAILED_NOTE, ""] if nm.get("run_failed") else []),
             "This is the first snapshot for this sample, so there is nothing to compare yet. Next year's run will list "
             f"ClinVar reclassifications of the {len(new.get('variants', {}))} tracked variants (P/LP, conflicting and "
-            "VUS), new or dropped findings, and medication-card, HLA and PharmCAT changes.",
+            "VUS), new or dropped findings, medication-card, HLA and PharmCAT changes, and changes in the Step 10 "
+            "repeat, SMN and SV results.",
             "",
         ]
         return "\n".join(md)
@@ -486,7 +617,8 @@ def render_changes_report(label: str, old: dict[str, Any] | None, new: dict[str,
     md += [
         f"**Summary:** {counts['reclassification']} reclassification(s) ({up} toward pathogenic), "
         f"{counts['new_finding']} new and {counts['dropped_finding']} dropped finding(s), "
-        f"{counts['medication_card']} medication-card, {counts['hla']} HLA and {counts['pharmcat']} PharmCAT change(s).",
+        f"{counts['medication_card']} medication-card, {counts['hla']} HLA, {counts['pharmcat']} PharmCAT and "
+        f"{sum(counts[s] for s in STEP10_SECTIONS)} Step 10 (repeat, SMN, SV) change(s).",
         "",
         "> Reclassifications toward pathogenic are listed first. A new P/LP finding or an upgrade is worth raising "
         "with a genetic counselor or physician; confirm any finding in a CLIA-certified laboratory before acting on it.",
@@ -503,10 +635,22 @@ def render_changes_report(label: str, old: dict[str, Any] | None, new: dict[str,
             md += ["Unreported loss-of-function scan not assessed in the last run (VEP unavailable), so there is "
                    "nothing to compare.", ""]
             continue
+        if section in STEP10_SECTIONS and new.get(section) is None:
+            md += [("Not available this run: sample identity QC failed." if nm.get("identity_qc") == "FAIL"
+                    else "Not assessed in this run (no Step 10 result)."), ""]
+            continue
+        if section in STEP10_SECTIONS and old.get(section) is None:
+            md += ["Not recorded in the last run's snapshot (not assessed then, or the snapshot predates these "
+                   "results), so there is nothing to compare.", ""]
+            continue
         if not srows:
             md += ["No changes.", ""]
             continue
-        if section in ("medication_card", "hla", "pharmcat"):
+        if section == "sv_verification":
+            md += ["| Genes | SV | Last run | This run | Change |", "|---|---|---|---|---|"]
+            md += [f"| {_md_cell(r['gene'])} | `{r['key']}` | {_md_cell(r['old'])} | {_md_cell(r['new'])} | "
+                   f"{_md_cell(r['note'])} |" for r in srows]
+        elif section in ("medication_card", "hla", "pharmcat", "repeats", "smn"):
             md += ["| Gene / trait | Last run | This run | Change |", "|---|---|---|---|"]
             md += [f"| {_md_cell(r['key'])} | {_md_cell(r['old'])} | {_md_cell(r['new'])} | {_md_cell(r['note'])} |"
                    for r in srows]

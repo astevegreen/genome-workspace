@@ -494,15 +494,13 @@ def test_step13_first_run_writes_snapshot_with_merged_inputs(s13, monkeypatch):
     assert tsv == ["section\tkey\tgene\told\tnew\tdirection\tnote"]  # first snapshot: nothing to compare
 
 
-def test_step13_same_day_rerun_reuses_snapshot_unless_forced(s13, monkeypatch, capsys):
+def test_step13_same_day_rerun_rebuilds_snapshot_and_keeps_old_as_prev(s13, monkeypatch, capsys):
     assert _run(monkeypatch, step13, "--sample", "sampleA") == 0
     s13["variants"] = {"1-1000-A-G": _entry(), "1-2000-C-T": _entry("Pathogenic")}
     assert _run(monkeypatch, step13, "--sample", "sampleA") == 0
-    assert s13["extract"] == 1 and "already exists" in capsys.readouterr().out
-    assert list(load_snapshot(s13["snaps"] / f"{TODAY}.json")["variants"]) == ["1-1000-A-G"]
-    assert _run(monkeypatch, step13, "--sample", "sampleA", "--force") == 0
-    assert s13["extract"] == 2
-    assert len(load_snapshot(s13["snaps"] / f"{TODAY}.json")["variants"]) == 2
+    assert s13["extract"] == 2 and f"kept as {TODAY}.json.prev" in capsys.readouterr().out
+    assert list(load_snapshot(s13["snaps"] / f"{TODAY}.json")["variants"]) == ["1-1000-A-G", "1-2000-C-T"]
+    assert list(load_snapshot(s13["snaps"] / f"{TODAY}.json.prev")["variants"]) == ["1-1000-A-G"]
 
 
 def test_step13_diffs_against_latest_earlier_snapshot(s13, monkeypatch):

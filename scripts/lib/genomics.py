@@ -150,9 +150,13 @@ def is_strong_conflicting(row: dict[str, Any]) -> bool:
 
     ClinVar's GRCh38 VCF writes CLNSIGCONF as ``Pathogenic_(2)|Uncertain_significance_(1)`` (checked against the
     2026-11-22 release); the underscore before the count is optional here so ``Pathogenic(2)`` also counts.
+    The low-penetrance terms ``Pathogenic,_low_penetrance_(N)`` and ``Likely_pathogenic,_low_penetrance_(N)`` count
+    as P/LP submitters, as ``classify_clnsig`` already treats them in CLNSIG (decision D-18).
     """
     conf = str(row.get("clnsigconf") or "")
-    p_cnt = sum(int(m) for m in re.findall(r"(?:Pathogenic|Likely_pathogenic)_?\((\d+)\)", conf))
+    p_cnt = sum(
+        int(m) for m in re.findall(r"(?:Pathogenic|Likely_pathogenic)(?:,_low_penetrance)?_?\((\d+)\)", conf)
+    )
     b_cnt = sum(int(m) for m in re.findall(r"(?:Benign|Likely_benign)_?\((\d+)\)", conf))
     return p_cnt >= 2 and p_cnt >= b_cnt
 

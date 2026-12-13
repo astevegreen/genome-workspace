@@ -106,9 +106,10 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
         Done: the check showed the audit was wrong. The local ClinVar GRCh38 VCF (2026-11-22 release) writes every
         CLNSIGCONF entry with the underscore (`Pathogenic_(N)`, `|`-separated), so the old regex already counted
         real records. The underscore is now optional anyway, and the pin is a plain test.
-      - Found while checking: CLNSIGCONF also has `Pathogenic,_low_penetrance_(N)` and
+      - [x] Found while checking: CLNSIGCONF also has `Pathogenic,_low_penetrance_(N)` and
         `Likely_pathogenic,_low_penetrance_(N)` (31 entries in that release), which `is_strong_conflicting` does not
         count as P/LP support. Recommend: leave them out (low penetrance is weaker evidence); owner decides.
+        **Decided** (D-18, 12 Dec): count them as P/LP support, as `classify_clnsig` does. Done (F-17, PR #108).
       - [x] `lib/pgx.py`: a reference call below 10x or not PASS (`REF_LOW_DP`) counts as confirmed reference for every
         gene except G6PD, while the Indeterminate text says the locus lacked PASS >=10x coverage. (xfail) Recommend:
         treat it as no call, keeping G6PD's male >=6x exception.

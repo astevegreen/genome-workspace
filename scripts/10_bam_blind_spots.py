@@ -643,8 +643,11 @@ def parse_t1k_genotype(tsv_path: Path) -> dict[str, Any]:
     gene_name num_diff_alleles allele_1 abundance_1 quality_1 allele_2 abundance_2 quality_2 secondary_alleles
     Alleles with quality <= 0 are dropped (T1K README recommendation); '.' marks a missing/homozygous slot.
     A named allele that was dropped goes in `dropped`, so a lone kept allele is not read as homozygous.
+    secondary_alleles (column 9) is empty (or '.') when there are none, else '|'-separated entries of
+    'allele[,tied allele...];abundance;quality'; entries with quality > 0 go in `secondary`.
     """
     genotypes: dict[str, list[str]] = {}
+    secondary: dict[str, list[str]] = {}
     qualities: dict[str, list[float]] = {}
     dropped: dict[str, list[str]] = {}
     rows: list[dict[str, Any]] = []
@@ -670,6 +673,15 @@ def parse_t1k_genotype(tsv_path: Path) -> dict[str, Any]:
                     dropped.setdefault(gene, []).append(allele)
             genotypes[gene] = called
             qualities[gene] = called_q
+            raw_secondary = cols[8].strip() if len(cols) > 8 else ""
+            for entry in raw_secondary.split("|") if raw_secondary not in ("", ".") else []:
+                fields = entry.split(";")
+                try:
+                    q = float(fields[2]) if len(fields) > 2 else -1.0
+                except ValueError:
+                    q = -1.0
+                if fields[0] and fields[0] != "." and q > 0:
+                    secondary.setdefault(gene, []).append(fields[0])  # may list tied candidates
             rows.append({
                 "gene": gene,
                 "num_diff_alleles": cols[1],
@@ -678,8 +690,9 @@ def parse_t1k_genotype(tsv_path: Path) -> dict[str, Any]:
                 "allele_2": cols[5],
                 "quality_2": cols[7],
                 "called": "/".join(called) if called else "no confident call",
+                "secondary": "" if raw_secondary == "." else raw_secondary,
             })
-    return {"genotypes": genotypes, "qualities": qualities, "dropped": dropped, "rows": rows}
+    return {"genotypes": genotypes, "qualities": qualities, "dropped": dropped, "secondary": secondary, "rows": rows}
 
 
 def _space_free_alignment(bam_path: Path, link_dir: Path) -> Path:
@@ -779,6 +792,7 @@ def t1k_result(geno_tsv: Path) -> dict[str, Any]:
         "genotypes": parsed["genotypes"],
         "qualities": parsed["qualities"],
         "dropped": parsed["dropped"],
+        "secondary": parsed["secondary"],
         "rows": parsed["rows"],
         "output_tsv": str(geno_tsv),
     }
