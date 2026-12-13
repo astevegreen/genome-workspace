@@ -376,4 +376,6 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       Option 2: add a popmax-based (grpmax) filtering threshold, which changes calls. Recommend Option 1.
     - A CPIC risk allele that T1K lists only as a secondary call gets tier INCOMPLETE ("Not fully called" on the card)
       (F-12, PR #106). Option 1: keep INCOMPLETE. Option 2: count it as actionable. Option 3: a tier of its own.
-      Recommend Option 1.
+      Recommend Option 1. **Decided 12 Dec: Option 1, kept as built.**
+    - Report wording questions in PR bodies #101-#117. **Decided 12 Dec:** a borderline repeat inside parentheses in
+      the couple report reads `(INTERMEDIATE, borderline)`; every other wording stays as built.

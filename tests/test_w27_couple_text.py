@@ -118,13 +118,17 @@ def test_repeat_class_borderline() -> None:
     assert step8._repeat_class(_locus("LOCUSQ", "PREMUTATION", borderline=False)) == "PREMUTATION"
     # A payload stored before Step 10 wrote the key: not borderline
     assert step8._repeat_class(_locus("LOCUSQ", "PREMUTATION")) == "PREMUTATION"
+    # Inside the caller's own parentheses the marker joins with a comma, so the cell has no nested parentheses
+    assert step8._repeat_class(_locus("LOCUSQ", "PREMUTATION", borderline=True), in_parens=True) == (
+        "PREMUTATION, borderline")
+    assert step8._repeat_class(_locus("LOCUSQ", "PREMUTATION", borderline=False), in_parens=True) == "PREMUTATION"
 
 
 def test_plain_summary_repeat_lines_show_borderline() -> None:
     fmr1 = {"genotype": "30/55", "ci": "29-31/50-60", "classification": "PREMUTATION", "borderline": True}
     flagged = [_locus("LOCUSQ", "INTERMEDIATE", borderline=True), _locus("LOCUSR", "FULL_MUTATION")]
     md = _summary(male_bam=_bam(5, flagged=flagged, fmr1=fmr1), fem_bam=_bam(5))
-    assert "2/5 flagged: LOCUSQ `20/60` (INTERMEDIATE (borderline)), LOCUSR `20/60` (FULL_MUTATION)" in md
+    assert "2/5 flagged: LOCUSQ `20/60` (INTERMEDIATE, borderline), LOCUSR `20/60` (FULL_MUTATION)" in md
     assert "(CI `29-31/50-60` — **PREMUTATION (borderline)**)" in md
 
 
