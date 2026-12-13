@@ -67,9 +67,10 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
     **Decided** (D-21, owner, 12 Dec): drop Paraphase, which needs PacBio HiFi reads, not short reads. For short reads,
     try Gauchian (*GBA1*) first and Parascopy later; both are tool installs the owner runs, for a later push. Keep
     every result labelled "screening only, confirm clinically", as the existing callers are.
-    - [ ] Add *FGF14* (SCA27B) as a custom ExpansionHunter locus with the July 2026 thresholds (the normal upper bound
+    - [x] Add *FGF14* (SCA27B) as a custom ExpansionHunter locus with the July 2026 thresholds (the normal upper bound
       lowered from 250 to 179 repeats). Still to build (plan item F-19). Step 10's report line "Screened 31 loci"
       must update its count when the locus is added.
+      Done (F-19, PR #113).
 11. [x] **Edge cases the new synthetic tests found (owner: they change what reports say).** Three are pinned by a
     strict `xfail` test, marked (xfail); a fix flips that test to a pass.
     **Decided** (Owner, 2 Dec: "Yes the whole batch", to building the open written recommendations in items 11-14,
@@ -359,3 +360,20 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
 21. [ ] **Step 8: male chrX hits in the pseudoautosomal regions.** A male partner's chrX ClinVar P/LP hit inside a
     pseudoautosomal region is neither listed by Step 8 nor checked in the partner: the partner check skips chrX, and
     the male X-linked list (F-06, #86) leaves out PAR hits because he is not hemizygous there. A gap from before F-06.
+22. [ ] **Step 12 front page: record step outcomes before Step 12 runs.** `run_sample.sh` writes `run_status.json`
+    only when it exits, so Step 12's `00_start_here` page (and `stale_banner`) cannot list the current run's skipped or
+    failed steps. Recommendation: record each step's outcome as it finishes, before Step 12. (From F-14, PR #110.)
+23. [ ] **Owner decisions from the 12 Dec stretch round.** The recommendation leads each item.
+    - *FGF14* pathogenic threshold. STRipy and D-21 use >=250 (built, F-19, PR #113); STRchive's current curation uses
+      intermediate 180-319 and pathogenic >=320. Option 1: keep 250 (matches D-21). Option 2: switch to 320.
+      Recommend Option 1.
+    - *APOB* in Step 5's loss-of-function list. ClinGen's haploinsufficiency score 3 for *APOB* reflects
+      hypobetalipoproteinemia, while ACMG SF lists *APOB* for familial hypercholesterolaemia, which is not a
+      loss-of-function mechanism. Option 1: move *APOB* to the Appendix with a reason. Option 2: keep it in 2b as built
+      (F-10, PR #114). Recommend Option 1.
+    - popmax is display-only. Every frequency threshold reads the overall gnomAD AF; popmax appears only in Step 5's
+      bracket (F-18, PR #112), so a founder-group frequency never marked a variant common. Option 1: no change.
+      Option 2: add a popmax-based (grpmax) filtering threshold, which changes calls. Recommend Option 1.
+    - A CPIC risk allele that T1K lists only as a secondary call gets tier INCOMPLETE ("Not fully called" on the card)
+      (F-12, PR #106). Option 1: keep INCOMPLETE. Option 2: count it as actionable. Option 3: a tier of its own.
+      Recommend Option 1.
