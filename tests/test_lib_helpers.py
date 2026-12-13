@@ -557,9 +557,10 @@ def test_vep_batch_picks_canonical_target_transcript(tmp_path: Path, http) -> No
     assert res["v1"] == {"impact": "HIGH", "consequence": "stop_gained,splice_region_variant",
                          "hgvsc": "T1:c.1A>G", "hgvsp": "P1:p.Y", "vep_status": "ok"}
     assert res["v2"]["impact"] == "MODIFIER" and res["v2"]["hgvsc"] == ""
-    assert res["v3"] == {"impact": "", "consequence": "", "hgvsc": "", "hgvsp": "", "vep_status": "ok"}  # not returned
+    # VEP left v3 out of its reply: not checked (api_error), never an "ok" with empty impact (W-29)
+    assert res["v3"] == {"impact": "", "consequence": "", "hgvsc": "", "hgvsp": "", "vep_status": "api_error"}
     assert res["v4"]["impact"] == ""  # only another gene's transcripts
-    assert set(client._cache["ensembl_vep"]) == {"v0|GENEZ", "v1|GENEA", "v2|GENEB", "v3|GENEC", "v4|GENED"}
+    assert set(client._cache["ensembl_vep"]) == {"v0|GENEZ", "v1|GENEA", "v2|GENEB", "v4|GENED"}
 
 
 def test_vep_batch_errors_and_batching(tmp_path: Path, http) -> None:
@@ -576,7 +577,8 @@ def test_vep_batch_errors_and_batching(tmp_path: Path, http) -> None:
     # A cached api_error is retried rather than reused
     client._cache["ensembl_vep"]["v0|GENEA"] = {"vep_status": "api_error"}
     fake = http(post=[_Resp(200, [])])
-    assert client.query_ensembl_vep_batch(variants[:1])["v0"]["vep_status"] == "ok"
+    # The reply is empty, so VEP left v0 out: still api_error (W-29), but the call itself shows it was retried
+    assert client.query_ensembl_vep_batch(variants[:1])["v0"]["vep_status"] == "api_error"
     assert len(fake.posts) == 1
 
 

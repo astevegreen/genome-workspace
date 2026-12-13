@@ -508,82 +508,84 @@ def main() -> None:
         REFERENCE_DIR / "api_cache.json",
         refresh=True if args.refresh_cache else None,
     )
-    print(
-        f"[Annotate: {args.sample}] Enriching {len(unique_variants)} unique variants "
-        f"(P/LP + Conflicting P/LP) across {len(unique_genes)} genes (with local cache)..."
-    )
+    try:
+        print(
+            f"[Annotate: {args.sample}] Enriching {len(unique_variants)} unique variants "
+            f"(P/LP + Conflicting P/LP) across {len(unique_genes)} genes (with local cache)..."
+        )
 
-    var_cache: dict[str, dict[str, Any]] = {}
-    for i, vid in enumerate(sorted(unique_variants), 1):
-        var_cache[vid] = api.query_gnomad_variant(vid)
-        if i % 15 == 0 or i == len(unique_variants):
-            print(f"  variants: {i}/{len(unique_variants)}")
+        var_cache: dict[str, dict[str, Any]] = {}
+        for i, vid in enumerate(sorted(unique_variants), 1):
+            var_cache[vid] = api.query_gnomad_variant(vid)
+            if i % 15 == 0 or i == len(unique_variants):
+                print(f"  variants: {i}/{len(unique_variants)}")
 
-    gene_cache: dict[str, dict[str, Any]] = {}
-    for i, g in enumerate(sorted(unique_genes), 1):
-        gene_cache[g] = api.query_gnomad_gene(g)
-        if i % 15 == 0 or i == len(unique_genes):
-            print(f"  genes:    {i}/{len(unique_genes)}")
+        gene_cache: dict[str, dict[str, Any]] = {}
+        for i, g in enumerate(sorted(unique_genes), 1):
+            gene_cache[g] = api.query_gnomad_gene(g)
+            if i % 15 == 0 or i == len(unique_genes):
+                print(f"  genes:    {i}/{len(unique_genes)}")
 
-    # Merge annotations & apply automated BA1/BS1 artifact flagging
-    enriched_rows: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    filtered_artifacts: list[dict[str, Any]] = []
-    filtered_seen: set[str] = set()
+        # Merge annotations & apply automated BA1/BS1 artifact flagging
+        enriched_rows: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        filtered_artifacts: list[dict[str, Any]] = []
+        filtered_seen: set[str] = set()
 
-    for bname in annotate_bucket_names:
-        for row in buckets.get(bname, []):
-            row.update(var_cache.get(row["variant_id"], {}))
-            row.update(gene_cache.get(row["gene"], {}))
-            flag, reason = assess_artifact_or_common(row)
-            row["artifact_flag"] = flag
-            row["artifact_reason"] = reason
+        for bname in annotate_bucket_names:
+            for row in buckets.get(bname, []):
+                row.update(var_cache.get(row["variant_id"], {}))
+                row.update(gene_cache.get(row["gene"], {}))
+                flag, reason = assess_artifact_or_common(row)
+                row["artifact_flag"] = flag
+                row["artifact_reason"] = reason
 
-    # Step 4 set potential_comphet before these flags existed (S0308-2); a common or artifact het no longer pairs
-    demoted = restratify_comphet(buckets)
-    if demoted:
-        data["counts"].update({b: len(buckets[b]) for b in primary_bucket_names})
-        print(f"[Annotate: {args.sample}] Cleared the compound-het flag on {len(demoted)} het call(s) after filtering.")
+        # Step 4 set potential_comphet before these flags existed (S0308-2); a common or artifact het no longer pairs
+        demoted = restratify_comphet(buckets)
+        if demoted:
+            data["counts"].update({b: len(buckets[b]) for b in primary_bucket_names})
+            print(f"[Annotate: {args.sample}] Cleared the compound-het flag on {len(demoted)} het call(s) after filtering.")
 
-    for bname in primary_bucket_names:
-        for row in buckets.get(bname, []):
-            if row["variant_id"] not in seen_ids:
-                seen_ids.add(row["variant_id"])
-                enriched_rows.append({"primary_bucket": bname, **row})
-            if row["artifact_flag"] != "OK" and row["variant_id"] not in filtered_seen:
-                filtered_seen.add(row["variant_id"])
-                filtered_artifacts.append(row)
+        for bname in primary_bucket_names:
+            for row in buckets.get(bname, []):
+                if row["variant_id"] not in seen_ids:
+                    seen_ids.add(row["variant_id"])
+                    enriched_rows.append({"primary_bucket": bname, **row})
+                if row["artifact_flag"] != "OK" and row["variant_id"] not in filtered_seen:
+                    filtered_seen.add(row["variant_id"])
+                    filtered_artifacts.append(row)
 
-    # Scan for unreported HIGH-impact LoF variants across all 84 ACMG SF v3.3 genes
-    # (conflicting P/LP hits are already reported in their own list)
-    known_plp_vids = {r["variant_id"] for r in enriched_rows}
-    known_plp_vids |= {r["variant_id"] for r in buckets.get("conflicting_plp", [])}
-    scan_stats: dict[str, int] = {}
-    novel_acmg_lofs, lof_carriers = split_biallelic_lofs(
-        scan_novel_acmg_lof(
-            processed_dir / "snp_indel.variants.norm.vcf.gz",
-            resolve_gencode_cds(REFERENCE_DIR)[0],
-            known_plp_vids,
-            api,
-            clinvar_vcf=REFERENCE_DIR / "clinvar_GRCh38.norm.vcf.gz",
-            scan_stats=scan_stats,
-        ),
-        enriched_rows,
-    )
-    # D-11 (F-10): only genes where loss of function is the known mechanism stay in 2b
-    novel_acmg_lofs, lof_other = split_lof_mechanism(novel_acmg_lofs)
-    # Step 8 counts novel_acmg_lof as medically actionable, so carrier-only candidates and the appendix's
-    # other rare high-impact variants go in their own lists
-    data["novel_acmg_lof"] = novel_acmg_lofs
-    data["novel_acmg_lof_carrier"] = lof_carriers
-    data["novel_acmg_lof_other"] = lof_other
-    # A VEP outage must not read as "none found": Steps 8 and 13 read these two keys
-    lof_status = lof_scan_status(scan_stats)
-    lof_vep_unavailable = scan_stats.get("vep_unavailable", 0)
-    data["novel_acmg_lof_status"] = lof_status
-    data["novel_acmg_lof_vep_unavailable"] = lof_vep_unavailable
-    lof_gap = vep_not_assessed_text(lof_vep_unavailable)
-    api.save()
+        # Scan for unreported HIGH-impact LoF variants across all 84 ACMG SF v3.3 genes
+        # (conflicting P/LP hits are already reported in their own list)
+        known_plp_vids = {r["variant_id"] for r in enriched_rows}
+        known_plp_vids |= {r["variant_id"] for r in buckets.get("conflicting_plp", [])}
+        scan_stats: dict[str, int] = {}
+        novel_acmg_lofs, lof_carriers = split_biallelic_lofs(
+            scan_novel_acmg_lof(
+                processed_dir / "snp_indel.variants.norm.vcf.gz",
+                resolve_gencode_cds(REFERENCE_DIR)[0],
+                known_plp_vids,
+                api,
+                clinvar_vcf=REFERENCE_DIR / "clinvar_GRCh38.norm.vcf.gz",
+                scan_stats=scan_stats,
+            ),
+            enriched_rows,
+        )
+        # D-11 (F-10): only genes where loss of function is the known mechanism stay in 2b
+        novel_acmg_lofs, lof_other = split_lof_mechanism(novel_acmg_lofs)
+        # Step 8 counts novel_acmg_lof as medically actionable, so carrier-only candidates and the appendix's
+        # other rare high-impact variants go in their own lists
+        data["novel_acmg_lof"] = novel_acmg_lofs
+        data["novel_acmg_lof_carrier"] = lof_carriers
+        data["novel_acmg_lof_other"] = lof_other
+        # A VEP outage must not read as "none found": Steps 8 and 13 read these two keys
+        lof_status = lof_scan_status(scan_stats)
+        lof_vep_unavailable = scan_stats.get("vep_unavailable", 0)
+        data["novel_acmg_lof_status"] = lof_status
+        data["novel_acmg_lof_vep_unavailable"] = lof_vep_unavailable
+        lof_gap = vep_not_assessed_text(lof_vep_unavailable)
+    finally:
+        api.save()
 
     pd.DataFrame(enriched_rows).to_csv(
         reports_dir / "carrier_screening_plp_enriched.tsv", sep="\t", index=False
