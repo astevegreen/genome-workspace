@@ -75,6 +75,18 @@ def _load_step10():
 _step10 = _load_step10()
 
 
+def _load_step4():
+    # Step 8 files a single het in a GenCC AD/AR gene, and writes its carrier note, by Step 4's rule (D-4)
+    spec = importlib.util.spec_from_file_location("carrier_screen_step04", SCRIPT_DIR / "04_carrier_screen.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_step4 = _load_step4()
+
+
 def title_label(lbl: str) -> str:
     """A partner label as both Step 8 reports show it: a label with capitals keeps its own case (``sampleA``
     stays ``sampleA``, where str.title() gave ``Samplea``); an all-lowercase label is title-cased as before."""
@@ -472,6 +484,7 @@ def _not_checked_rescue_row(
         "partner_rare_coding_variants": [],
         "partner_exonic_sv_count": None,
         "not_checked": reason,
+        "carrier_note": _step4.carrier_note(hit),
     }
 
 
@@ -1234,6 +1247,7 @@ def main() -> None:
                         # Calls VEP could not annotate: not assessed, so the gene is not "cleared"
                         "partner_vep_not_assessed": len(vep_not_assessed),
                         "partner_exonic_sv_count": len(partner_svs),
+                        "carrier_note": _step4.carrier_note(hit),
                     })
         finally:
             api.save()
@@ -1249,7 +1263,12 @@ def main() -> None:
         ad_acmg_hits = []
         for lbl, lst in ((male_lbl, male_hits), (fem_lbl, fem_hits)):
             for h in lst:
-                if (h.get("acmg_sf") or h["moi"] in ("AD", "AD/AR")) and not h.get("acmg_sf_biallelic_unmet"):
+                # A single het in an ACMG SF recessive gene (W-01) or a GenCC AD/AR gene (D-4) is carrier status
+                if (
+                    (h.get("acmg_sf") or h["moi"] in ("AD", "AD/AR"))
+                    and not h.get("acmg_sf_biallelic_unmet")
+                    and not _step4.gencc_ad_ar_single_het(h)
+                ):
                     ad_acmg_hits.append({"partner": lbl, **h})
 
         novel_acmg_lofs = [
@@ -1426,6 +1445,9 @@ def main() -> None:
             f"`{r['carrier_variant']}` ({r['carrier_rsid']}) | {md_cell(r['carrier_evidence'])} | "
             f"{title_label(r['checked_partner'])} | **{r['partner_pct_ge_10x']:.2f}%** | {rv_str} | {r['partner_exonic_sv_count']} |"
         )
+    if noted := [r for r in partner_rescue_rows if r.get("carrier_note")]:
+        md.append("")
+        md.extend(f"- **{r['gene']}** ({title_label(r['carrier_partner'])}): {r['carrier_note']}" for r in noted)
     if n_partner_vep_na:
         md.extend(["", f"_Partner rare-variant scan: {_n_variants(n_partner_vep_na)} not assessed (VEP unavailable). "
                        "Re-run Step 8 to retry._"])
