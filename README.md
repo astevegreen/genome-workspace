@@ -23,7 +23,7 @@ Reports are written to `results/reports/<sample>/` and `results/reports/couple/`
 - `config/` — Sample registry (`samples.tsv.example` committed; `samples.tsv` gitignored).
 - `data/processed/<sample>/` — `bgzip`-compressed, `tabix`-indexed, and normalized personal VCFs.
 - `data/alignments/<sample>/` — BAM or CRAM + index (symlinks to the external drive). `scripts/bam_to_cram.sh` converts a BAM to a verified CRAM; see [docs/storage_backup.md](docs/storage_backup.md) for the conversion and backup checklist.
-- `data/reference/` — ClinVar GRCh38, GenCC MOI, GRCh38 FASTA, GENCODE v46 CDS BED, and local API cache (`api_cache.json`).
+- `data/reference/` — ClinVar GRCh38, GenCC MOI, GRCh38 FASTA, GENCODE CDS BED (release set in `scripts/lib/constants.py`), and local API cache (`api_cache.json`).
 - `scripts/` — Reproducible pipeline entry points (`run_annual_checkup.sh`, `run_sample.sh`), the numbered steps `03`–`13` (step list in [docs/pipeline.md](docs/pipeline.md) section 1), setup scripts (`setup_references.sh`, `setup_prs_references.sh`, and the tool installs `setup_bam_tools.sh` and `setup_pharmcat.sh`), and the shared Python library (`scripts/lib/`).
 - `data/snapshots/<sample>/` — One JSON snapshot per annual run, which Step 13 diffs against the previous one.
 - `tests/` — Automated unit tests (`pytest`).

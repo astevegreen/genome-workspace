@@ -32,6 +32,7 @@ from lib.constants import (
     ACMG_SF_HFE_C282Y,
     ACMG_SF_VERSION,
     GENCC_MIN_GENES,
+    GENCODE_CDS_BED_NAME as GENCODE_CDS_BED_NAME,  # re-exported for the tests
     PRIMARY_CHROMS_SET,
 )
 from lib.genomics import (
@@ -43,12 +44,12 @@ from lib.genomics import (
     load_gencode_cds,
     parse_info_str,
     parse_revstat_stars,
+    resolve_gencode_cds,
     resolve_gene_moi,
 )
 
 REPO_ROOT = SCRIPT_DIR.parent
 REFERENCE_DIR = REPO_ROOT / "data" / "reference"
-GENCODE_CDS_BED_NAME = "gencode.v46.cds.nochr.bed.gz"  # same file Steps 5, 7 and 8 read
 
 _CATEGORY_PRIORITY = {"PLP": 3, "CONFLICTING_PLP": 2, "RISK_OR_DRUG": 1}
 
@@ -723,7 +724,7 @@ def main() -> None:
     buckets = stratify_hits(hits)
 
     # Test CNV/SV overlap against each P/LP gene's GENCODE bounds, not only its span of ClinVar positions (S0308-7)
-    sv_gene_intervals = widen_to_gencode_gene_bounds(gene_intervals, REFERENCE_DIR / GENCODE_CDS_BED_NAME)
+    sv_gene_intervals = widen_to_gencode_gene_bounds(gene_intervals, resolve_gencode_cds(REFERENCE_DIR)[0])
     cnv_sv_overlaps = screen_cnv_sv(cnv_vcf, sv_vcf, sv_gene_intervals, gencc_moi)
 
     for name, rows in buckets.items():

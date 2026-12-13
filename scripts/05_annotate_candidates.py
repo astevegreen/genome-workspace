@@ -30,6 +30,7 @@ from lib.genomics import (
     load_gencode_cds,
     parse_info_str,
     parse_revstat_stars,
+    resolve_gencode_cds,
 )
 from lib.identity import IDENTITY_FAILED_PREFIX as IDENTITY_FAILED_PREFIX  # re-exported for the tests
 from lib.identity import bam_results_usable
@@ -91,7 +92,7 @@ def scan_novel_acmg_lof(
     scan_stats: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Scan the ACMG SF v3.3 genes except HFE (GENCODE v46 CDS ±2 bp canonical splice sites)
+    Scan the ACMG SF v3.3 genes except HFE (GENCODE CDS ±2 bp canonical splice sites)
     for unreported (non-ClinVar P/LP and non-ClinVar Benign/LB) HIGH-impact
     loss-of-function variants with passing call QC and gnomAD v4 AF < 0.1% (or absent).
 
@@ -560,7 +561,7 @@ def main() -> None:
     novel_acmg_lofs, lof_carriers = split_biallelic_lofs(
         scan_novel_acmg_lof(
             processed_dir / "snp_indel.variants.norm.vcf.gz",
-            REFERENCE_DIR / "gencode.v46.cds.nochr.bed.gz",
+            resolve_gencode_cds(REFERENCE_DIR)[0],
             known_plp_vids,
             api,
             clinvar_vcf=REFERENCE_DIR / "clinvar_GRCh38.norm.vcf.gz",
@@ -697,7 +698,7 @@ def main() -> None:
         "",
         render_variant_table(filtered_artifacts, include_filter_reason=True),
         "## 7. CNV & SV Clinical Gene Overlaps (Gene-Body Level)",
-        "_See `deep_dive_report.md` for GENCODE v46 coding-exon (CDS) filtered CNV/SV results._",
+        f"_See `deep_dive_report.md` for GENCODE {ref_meta['gencode_release']} coding-exon (CDS) filtered CNV/SV results._",
         "",
         render_cnv_sv_table(cnv_sv_ok, max_rows=30),
         "## 8. Known 30x Short-Read WGS Blind Spots",

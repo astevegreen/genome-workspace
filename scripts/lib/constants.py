@@ -151,3 +151,17 @@ TARGETED_MARKERS: list[tuple[str, str, str, str, int, str, str, str]] = [
     ("common_trait", "MTHFR", "rs1801131", "1", 11794419, "T", "G", "MTHFR A1298C (common folate variant; ACMG considers non-actionable alone)"),
     ("common_trait", "PNPLA3", "rs738409", "22", 43928847, "C", "G", "PNPLA3 I148M (common hepatic steatosis / fatty liver modifier)"),
 ]
+
+# GENCODE release of the CDS BED that Steps 4, 5, 7 and 8 read (GENCODE 50 pairs with Ensembl 116).
+# scripts/setup_references.sh builds this BED; keep its GENCODE_RELEASE and GENCODE_FALLBACK_RELEASE equal to these.
+# Until a `--refresh` builds the new BED, the steps fall back to the previous release's BED (resolve_gencode_cds).
+GENCODE_RELEASE = "50"
+GENCODE_FALLBACK_RELEASE = "46"
+
+
+def gencode_cds_bed_name(release: str = GENCODE_RELEASE) -> str:
+    """File name of the harmonized (no "chr") GENCODE CDS BED for one release, e.g. gencode.v50.cds.nochr.bed.gz."""
+    return f"gencode.v{release}.cds.nochr.bed.gz"
+
+
+GENCODE_CDS_BED_NAME = gencode_cds_bed_name()

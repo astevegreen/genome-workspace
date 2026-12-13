@@ -145,7 +145,7 @@ def test_get_reference_metadata(tmp_path: Path) -> None:
     meta = get_reference_metadata(tmp_path)
     assert meta["run_date"] == datetime.date.today().isoformat()
     assert meta["clinvar_date"] == "unknown" and meta["gencc_date"] == "unknown"
-    assert meta["gencode_release"] == "v46"
+    assert meta["gencode_release"] == "v50"
     assert "genes)" in meta["acmg_sf_version"]
 
     head = ["##fileformat=VCFv4.2", "##contig=<ID=1,length=1000>", "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO"]

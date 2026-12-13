@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Step 7: Deep-Dive Clinical & QC Analysis
-  1. Exonic CNV/SV Filtering: intersect Canvas CNVs & Manta SVs against GENCODE v46
+  1. Exonic CNV/SV Filtering: intersect Canvas CNVs & Manta SVs against GENCODE
      coding exons (CDS) of ClinVar P/LP & ACMG SF v3.3 genes, requiring >=50%
      reciprocal Canvas overlap for Manta DEL/DUP > 1 Mb.
   2. gVCF Coding Coverage Audit: compute per-gene CDS coverage (>=10x PASS using
@@ -45,6 +45,7 @@ from lib.genomics import (
     reciprocal_overlap,
     record_effective_min_dp,
     record_is_pass,
+    resolve_gencode_cds,
 )
 from lib.identity import (
     GRCH38_X_PARS,
@@ -121,7 +122,7 @@ def run_exonic_cnv_sv_filter(
     cds_by_chrom: dict[str, list[tuple[int, int, str]]],
     clinvar_genes: set[str],
 ) -> list[dict[str, Any]]:
-    """Intersect Canvas CNVs & Manta SVs against GENCODE v46 CDS of clinical genes."""
+    """Intersect Canvas CNVs & Manta SVs against GENCODE CDS of clinical genes."""
     clinical_genes = clinvar_genes | ACMG_SF_GENES
     clin_cds: dict[str, list[tuple[int, int, str]]] = {
         chrom: [x for x in ivs if x[2] in clinical_genes]
@@ -505,7 +506,7 @@ def main() -> None:
     reports_dir = REPO_ROOT / "results" / "reports" / args.sample
     reports_dir.mkdir(parents=True, exist_ok=True)
 
-    cds_bed = REFERENCE_DIR / "gencode.v46.cds.nochr.bed.gz"
+    cds_bed, gencode_release = resolve_gencode_cds(REFERENCE_DIR)
     clinvar_vcf = REFERENCE_DIR / "clinvar_GRCh38.norm.vcf.gz"
     cnv_vcf = processed_dir / "cnv.vcf.gz"
     sv_vcf = processed_dir / "sv.vcf.gz"
@@ -529,7 +530,7 @@ def main() -> None:
                 if r.get("gene") and r.get("artifact_flag", "OK") == "OK":
                     sample_carrier_genes.add(r["gene"])
 
-    print(f"[Step 7: {args.sample}] Loading GENCODE v46 CDS intervals...")
+    print(f"[Step 7: {args.sample}] Loading GENCODE {gencode_release} CDS intervals...")
     cds_by_chrom, cds_by_gene = load_gencode_cds(cds_bed)
     print(f"[Step 7] Loaded CDS for {len(cds_by_gene):,} genes.")
 
@@ -597,7 +598,7 @@ def main() -> None:
         f"**GenCC:** {ref_meta['gencc_date']} | **ACMG SF:** {ref_meta['acmg_sf_version']} | **GENCODE:** {ref_meta['gencode_release']}",
         "",
         *deep_dive_bottom_line(len(exonic_svs), len(low_cov), len(drug_df), len(risk_df)),
-        f"## 1. Coding-Exon (GENCODE v46 CDS) CNV & SV Clinical Overlaps",
+        f"## 1. Coding-Exon (GENCODE {ref_meta['gencode_release']} CDS) CNV & SV Clinical Overlaps",
         f"- **Retained coding-exon overlaps in ClinVar P/LP / ACMG SF {ACMG_SF_VERSION} genes:** **{len(exonic_svs)}**{gene_body_note}.",
         "",
     ]
