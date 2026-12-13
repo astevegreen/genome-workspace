@@ -36,6 +36,8 @@ CELIAC_HALF_CHAINS: tuple[tuple[str, str], ...] = (
     ("DQB1*02 (DQ2 beta chain)", "HLA-DQB1*02:"),
     ("DQA1*05 (DQ2.5 alpha chain)", "HLA-DQA1*05:"),
 )
+# A risk allele that T1K lists only among its secondary alleles (genotype.tsv column 9), not in its two calls (D-13).
+SECONDARY_ONLY = "possible (T1K secondary call; confirm clinically)"
 # B*27 subtypes with little or no ankylosing spondylitis association.
 B27_LOW_ASSOCIATION = ("HLA-B*27:06", "HLA-B*27:09")
 _TIER_RANK = {"ABSENT": 0, "PARTIAL": 1, "PRESENT": 2}
@@ -85,6 +87,22 @@ def hla_slots(hla: dict[str, Any], gene: str) -> Slots:
         if cands:
             slots.append((cands, gene_q[i] if i < len(gene_q) else None))
     return slots
+
+
+def hla_secondary(hla: dict[str, Any], gene: str) -> set[str]:
+    """Expressed two-field alleles that T1K lists only as secondary alleles of a gene (genotype.tsv column 9).
+
+    Alleles also in the gene's called slots, and null alleles, are left out. Results saved before Step 10
+    recorded secondary alleles have none.
+    """
+    called = {a for cands, _ in hla_slots(hla, gene) for a in cands}
+    found: set[str] = set()
+    for raw in (hla.get("secondary") or {}).get(gene) or []:
+        for c in str(raw).split(","):
+            n = normalize_hla_allele(c)
+            if n and n not in called and not is_null_allele(n):
+                found.add(n)
+    return found
 
 
 def hla_dropped(hla: dict[str, Any], gene: str) -> bool:
@@ -297,6 +315,19 @@ def interpret_hla_b27(hla: dict[str, Any]) -> dict[str, Any]:
             "result": "HLA-B27 low-association subtype: " + ", ".join(labels),
             "meaning": "B*27:06 and B*27:09 show little or no link to ankylosing spondylitis, unlike other B27 subtypes." + low_note,
             "next_step": "A standard HLA-B27 blood test reads these as positive; mention the subtype if that happens.",
+        }
+    secondary = sorted(
+        a for a in hla_secondary(hla, "HLA-B") if a.startswith("HLA-B*27:") and a not in B27_LOW_ASSOCIATION
+    )
+    if secondary:
+        # No B27 in T1K's two calls, but an associated B27 subtype among its secondary alleles (D-13)
+        return {
+            **entry,
+            "tier": "INCOMPLETE",
+            "result": SECONDARY_ONLY,
+            "meaning": "T1K's two HLA-B calls carry no HLA-B27 allele; its secondary alleles include "
+            + ", ".join(a.removeprefix("HLA-") for a in secondary) + "." + low_note,
+            "next_step": "An HLA-B27 blood test answers this if it is ever needed.",
         }
     return {
         **entry,
