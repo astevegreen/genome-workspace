@@ -358,6 +358,7 @@ def s12(tmp_path, monkeypatch):
     monkeypatch.setattr(step12, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(step12, "REPORTS_DIR", reports)
     monkeypatch.setattr(step12, "find_browser", lambda: "/fake/chrome")
+    monkeypatch.setattr(step12, "collect_versions", lambda: {})
     state: dict[str, Any] = {"calls": [], "fail": set(), "reports": reports}
 
     def fake_render(md, pdf, browser, work_dir, footer="", banner=""):
@@ -385,8 +386,9 @@ def test_step12_without_browser_says_so_and_exits_1(s12, monkeypatch, capsys):
 def test_step12_renders_every_report_directory(s12, monkeypatch, tmp_path):
     assert _run(monkeypatch, step12) == 0
     assert [(c["dir"], c["md"]) for c in s12["calls"]] == [
-        ("couple", "a_report.md"), ("couple", "b_report.md"), ("sampleA", "a_report.md"), ("sampleA", "b_report.md")]
-    assert s12["calls"][0]["footer"].endswith(f"PDF rendered {TODAY} \u00b7 from couple/a_report.md")
+        ("couple", "00_start_here.md"), ("couple", "a_report.md"), ("couple", "b_report.md"),
+        ("sampleA", "00_start_here.md"), ("sampleA", "a_report.md"), ("sampleA", "b_report.md")]
+    assert s12["calls"][1]["footer"].endswith(f"PDF rendered {TODAY} \u00b7 from couple/a_report.md")
     assert s12["calls"][0]["banner"] == ""
     assert all(c["work"] == tmp_path / "data" / "tmp" for c in s12["calls"])
     assert (s12["reports"] / "sampleA" / "a_report.pdf").read_bytes().startswith(b"%PDF-")
@@ -405,7 +407,7 @@ def test_step12_unknown_label_exits_1_before_rendering(s12, monkeypatch, capsys)
 def test_step12_one_failure_does_not_stop_the_rest_but_exits_1(s12, monkeypatch, capsys):
     s12["fail"] = {"a_report.md"}
     assert _run(monkeypatch, step12, "sampleA") == 1
-    assert [c["md"] for c in s12["calls"]] == ["a_report.md", "b_report.md"]
+    assert [c["md"] for c in s12["calls"]] == ["00_start_here.md", "a_report.md", "b_report.md"]
     assert (s12["reports"] / "sampleA" / "b_report.pdf").exists()
     assert "FAILED a_report.md" in capsys.readouterr().err
 
