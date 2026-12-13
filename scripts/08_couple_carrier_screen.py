@@ -440,10 +440,15 @@ def _n_alleles(n: int | None) -> str:
     return f"{n} expanded allele{'' if n == 1 else 's'}"
 
 
-def _repeat_class(r: dict[str, Any]) -> str:
+def _repeat_class(r: dict[str, Any], *, in_parens: bool = False) -> str:
     """A Step 10 repeat row's classification, with " (borderline)" when its confidence interval crosses a class
-    cutoff (D-8c). A payload stored before Step 10 wrote "borderline" has no key: read as not borderline."""
-    return f"{r['classification']}{' (borderline)' if r.get('borderline') else ''}"
+    cutoff (D-8c). A payload stored before Step 10 wrote "borderline" has no key: read as not borderline.
+
+    in_parens: the caller already wraps the result in parentheses, so the marker reads ", borderline" and the cell
+    shows "(INTERMEDIATE, borderline)" rather than nested parentheses (owner's wording pick, 12 Dec)."""
+    if not r.get("borderline"):
+        return r["classification"]
+    return f"{r['classification']}{', borderline' if in_parens else ' (borderline)'}"
 
 
 def _eh_loci_title(title: str, male_bam: dict[str, Any] | None, fem_bam: dict[str, Any] | None,
@@ -1012,7 +1017,7 @@ def render_plain_language_summary(
                 return f"{eh['n_loci'] - eh['n_no_call']}/{eh['n_loci']} loci normal{nc}"
             if eh["n_flagged"] == 0:
                 return f"All {eh['n_loci']} loci normal (*HTT*, *C9ORF72*, *DMPK*, *FXN*, *ATXN*)"
-            fl = ", ".join(f"{r['locus']} `{r['genotype']}` ({_repeat_class(r)})" for r in eh["flagged"])
+            fl = ", ".join(f"{r['locus']} `{r['genotype']}` ({_repeat_class(r, in_parens=True)})" for r in eh["flagged"])
             return f"{eh['n_flagged']}/{eh['n_loci']} flagged: {fl}{nc}"
 
         def _fmt_cyp2d6(b: dict[str, Any] | None) -> str:
@@ -1592,7 +1597,7 @@ def main() -> None:
             if not b or b.get("expansion_hunter", {}).get("status") != "OK":
                 return "Not run"
             fmr1 = b["expansion_hunter"].get("fmr1")
-            return f"`{fmr1['genotype']}` (CI `{fmr1['ci']}`, {_repeat_class(fmr1)})" if fmr1 else "Not called"
+            return f"`{fmr1['genotype']}` (CI `{fmr1['ci']}`, {_repeat_class(fmr1, in_parens=True)})" if fmr1 else "Not called"
 
         def _eh_cell(b: dict[str, Any] | None) -> str:
             if not b or b.get("expansion_hunter", {}).get("status") != "OK":
@@ -1601,7 +1606,7 @@ def main() -> None:
             nc = _repeat_no_calls(eh)
             if eh["n_flagged"] == 0:
                 return f"0/{eh['n_loci']} expanded{nc}" if nc else f"0/{eh['n_loci']} expanded (all normal)"
-            return "; ".join(f"{r['locus']} `{r['genotype']}` ({_repeat_class(r)})" for r in eh["flagged"]) + nc
+            return "; ".join(f"{r['locus']} `{r['genotype']}` ({_repeat_class(r, in_parens=True)})" for r in eh["flagged"]) + nc
 
         def _cyp_cell(b: dict[str, Any] | None) -> str:
             if not b or b.get("cyrius_cyp2d6", {}).get("status") != "OK":
