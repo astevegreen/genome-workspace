@@ -36,3 +36,11 @@ Reports are written to `results/reports/<sample>/` and `results/reports/couple/`
 - Native bioinformatics tools: `bcftools`, `tabix` (`bgzip`/`tabix`), `samtools`, `bedtools`.
 - Optional tools: PLINK 2.0 for Step 9 (`setup_prs_references.sh`), the Step 10 BAM callers (`setup_bam_tools.sh`: ExpansionHunter, SMNCopyNumberCaller, Cyrius, T1K), PharmCAT for Step 11 (`setup_pharmcat.sh`), and headless Chrome, Edge or Chromium for the Step 12 PDFs.
 - Python environment: managed with `uv` (`.venv-wsl/`, Python 3.12 with `pysam`, `pandas`, `requests`, `markdown`, `pytest`).
+
+To build it on a fresh checkout (CI does the same with `uv sync --frozen --python 3.12`; `.python-version` pins 3.12):
+
+```bash
+# From the repo root in WSL2 Ubuntu (needs `uv`): create the environment from the lock file
+UV_PROJECT_ENVIRONMENT=.venv-wsl uv sync --frozen --python 3.12
+.venv-wsl/bin/python -m pytest tests/ -q   # check it works
+```

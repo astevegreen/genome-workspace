@@ -121,8 +121,9 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       - [x] `lib/pgx.py`: a Cyrius alternative with an uncurated allele is silently dropped (`*1/*2;*1/*999` reads Normal).
         (xfail) Recommend: treat any unscorable alternative as ambiguous.
         Done (#44).
-      - Newer ClinVar risk terms (`Established_risk_allele`, `Likely_risk_allele`, `Uncertain_risk_allele`) are not
+      - [x] Newer ClinVar risk terms (`Established_risk_allele`, `Likely_risk_allele`, `Uncertain_risk_allele`) are not
         classified `RISK_OR_DRUG`. Recommend: the owner decides whether they belong in the risk section.
+        Done (D-17, F-16): the first two are in, `Uncertain_risk_allele` is left out on purpose (`lib/genomics.py`).
     - **Step 10 (BAM callers)**
       - [x] SMN: with SMN1 CN=2 the interpretation says "silent 2+0 SNP negative" without reading `g.27134T>G_CN`.
         (xfail) Recommend: when that copy number is >= 1, say "possible 2+0 silent carrier, confirm clinically".
@@ -135,8 +136,10 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
         Done (#45).
       - [x] ExpansionHunter `NO_CALL` loci count towards "outside normal range". (xfail) Recommend: count them separately.
         Done (#45).
-      - Unchecked: whether the GRCh38 catalog names the locus `NOTCH2NLC` where the script has `NOTCH2NL`, and
-        whether RFC1 should be classified by repeat size alone (its note says it is motif-dependent).
+      - [ ] Unchecked: whether the GRCh38 catalog names the locus `NOTCH2NLC` where the script has `NOTCH2NL`
+        (`10_bam_blind_spots.py` still keys the locus as `NOTCH2NL`).
+      - [ ] Unchecked: whether RFC1 should be classified by repeat size alone (its note says it is motif-dependent;
+        the report adds a motif caveat when an allele is expanded).
       - [x] Step 10 writes `hla_disease_associations.tsv` only when there are associations and never deletes an old one.
         Recommend: delete it when there are none.
         Done (#45).
@@ -188,8 +191,9 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       - [x] `setup_references.sh` and `setup_prs_references.sh` downloads aren't atomic, and the PRS script uses fixed
         `/tmp/plink2*` paths. Recommend: `.part` files renamed after verification, and `mktemp`.
         Done (#49).
-      - `setup_bam_tools.sh` pipes `--help` into `head` under pipefail, so a SIGPIPE can fail a good install.
+      - [x] `setup_bam_tools.sh` pipes `--help` into `head` under pipefail, so a SIGPIPE can fail a good install.
         Recommend: `sed -n 1,10p`. This needs the owner, who runs the install scripts.
+        Done (D-24, DEC-15): the `--help` lines now use `sed -n 1,10p`.
     - **Merged tonight as technical fixes that can change output (for the owner's review):** a malformed Cyrius
       genotype now reads Indeterminate instead of scoring as Poor/Intermediate (#29). PAR genes' chrY CDS no longer
       merge into their chrX coordinates in the coverage audit (#31). A gnomAD null homozygote count keeps the AF
@@ -208,15 +212,16 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       - [x] A `1/2` genotype at an unsplit site is classed `HOM_ALT` (latent: inputs are split). (xfail) Recommend: `HET`
         per ALT, flagged, alongside item 11's allele-balance fix.
         Done (#47).
-      - Step 5's LoF scan accepts a call with no `GQ`; Step 4 scores it below 20. Recommend: align them; the owner
+      - [x] Step 5's LoF scan accepts a call with no `GQ`; Step 4 scores it below 20. Recommend: align them; the owner
         picks which way.
+        Done (D-24, DEC-4): Step 5 follows Step 4's GQ rule (`gq_below_min`).
       - [x] Section 2b's subtitle says frameshift, stop-gained or canonical splice, but the filter keeps any VEP `HIGH`
         impact. Recommend: reword it to "VEP HIGH-impact (e.g. ...)".
         Done (#47).
       - [x] A conflicting-P/LP variant can also appear in 2b. Recommend: exclude it from the LoF scan.
         Done (#47).
     - **Steps 7 and 8 (#36)**
-      - The couple plain summary labels a gene "Cleared" from 0 rare variants and 0 SVs, even when the partner's
+      - [ ] The couple plain summary labels a gene "Cleared" from 0 rare variants and 0 SVs, even when the partner's
         >=10x PASS coverage is low. (xfail) Recommend: "not cleared: low coverage" below a cutoff the owner picks.
         Still open after the 1 Dec approval: it waits for the owner to pick the cutoff.
       - [x] With BAM results for one partner only, the summary says the BAM callers ran "on both", and the shared-SV note
@@ -232,9 +237,9 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
         Done (#49): Step 10 re-renders the card even when no caller gave a result.
       - [x] Step 8 skips a carrier gene with no GENCODE CDS entry silently. Recommend: a "not checked" row.
         Done (#47).
-      - Step 8 shows a male X-linked P/LP hit only if the gene is AD or ACMG, and lists AD or X-linked genes carried
+      - [ ] Step 8 shows a male X-linked P/LP hit only if the gene is AD or ACMG, and lists AD or X-linked genes carried
         by both partners under "Shared AR (25%)". Owner decides.
-      - Step 8 still crashes when a gene's contig is missing from a partner's VCF header. This was left on purpose,
+      - [ ] Step 8 still crashes when a gene's contig is missing from a partner's VCF header. This was left on purpose,
         because catching it would now print a misleading "Cleared" row. Settle it with the "Cleared" item.
     - **Step 9 and docs (#34)**
       - [x] A stale `ref_distributions.json` is reused after the reference panel is rebuilt. Recommend: store a build
@@ -245,8 +250,9 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       - [x] With zero informative markers, no header is written and a later read crashes. Recommend: always write the
         header.
         Done (#48).
-      - `docs/wgs_blind_spots.md` quotes DP 15-20 where the pipeline uses 10x. Owner decides which the doc states.
-      - Minor: the ALL population includes samples with no superpopulation, and the docstring quotes both ~1,500 and
+      - [x] `docs/wgs_blind_spots.md` quotes DP 15-20 where the pipeline uses 10x. Owner decides which the doc states.
+        Done (D-24, DEC-16; W-34): the doc states >= 10x PASS, as the code does.
+      - [ ] Minor: the ALL population includes samples with no superpopulation, and the docstring quotes both ~1,500 and
         ~1,000 markers.
     - **Merged as technical fixes that can change output (for the owner's review):**
       - ClinVar significances joined with `|` no longer break the variant tables in the Step 5 `.md` and PDF (#35).
@@ -274,10 +280,11 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
         never removed, so last run's file can sit beside a report saying "Unavailable". (xfail) Recommend: handle
         them like `hla_disease_associations.tsv` in item 12 (header-only file or delete when there are no rows).
         Done (#45).
-      - Phasing crashes on a contig the alignment lacks (for example `chrM` against a BAM that names it `MT`).
+      - [x] Phasing crashes on a contig the alignment lacks (for example `chrM` against a BAM that names it `MT`).
         (xfail) Recommend: keep the row with a verdict such as `CONTIG_NOT_IN_ALIGNMENT` (owner picks the wording),
         and map `M`/`MT` to the alignment's name.
-        The `M`/`MT` mapping is done (#45). The verdict name is still open, so a missing contig still crashes.
+        The `M`/`MT` mapping is done (#45). Verdict `CONTIG_NOT_IN_ALIGNMENT` (D-24, DEC-10) is built, so a missing
+        contig keeps its row.
       - [x] Step 10 now deletes the temporary `t1k/t1k_input.bam` it extracts from a CRAM once T1K has run (it
         holds every unmapped read and is rebuilt on each T1K run). Owner: say if it should be kept for inspection.
         **Decided** (Owner, 1 Dec: "I approve all the recommendations from the decisions for owner.")
