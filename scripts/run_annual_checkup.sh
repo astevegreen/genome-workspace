@@ -12,12 +12,15 @@ set -euo pipefail
 # Usage:
 #   bash scripts/run_annual_checkup.sh                 # Re-run with current local references
 #   bash scripts/run_annual_checkup.sh --refresh-refs  # Annual refresh of ClinVar & GenCC first
+#   bash scripts/run_annual_checkup.sh --include-apoe  # Also show APOE in the couple plain summary (off by default)
 
 REFRESH_FLAG=""
+APOE_FLAG=""
 for arg in "$@"; do
   case "${arg}" in
     --refresh-refs) REFRESH_FLAG="--refresh" ;;
-    *) echo "Unknown option: ${arg} (use --refresh-refs)" >&2; exit 1 ;;
+    --include-apoe) APOE_FLAG="--include-apoe" ;;
+    *) echo "Unknown option: ${arg} (use --refresh-refs or --include-apoe)" >&2; exit 1 ;;
   esac
 done
 
@@ -69,7 +72,7 @@ done < "${SAMPLES_TSV}"
 if [[ -n "${MALE_LABEL}" && -n "${FEMALE_LABEL}" ]]; then
   echo "============================================================"
   echo "Step B: Running Joint Couple Screening (${MALE_LABEL} + ${FEMALE_LABEL})..."
-  if ! .venv-wsl/bin/python scripts/08_couple_carrier_screen.py --male "${MALE_LABEL}" --female "${FEMALE_LABEL}" "${COUPLE_FAILED[@]}"; then
+  if ! .venv-wsl/bin/python scripts/08_couple_carrier_screen.py --male "${MALE_LABEL}" --female "${FEMALE_LABEL}" "${COUPLE_FAILED[@]}" ${APOE_FLAG:+"${APOE_FLAG}"}; then
     echo "Step 8 failed; continuing. The couple reports may be from an earlier run." >&2
     FAILED+=("couple screening (Step 8)")
   fi

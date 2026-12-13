@@ -388,8 +388,9 @@ def test_step8_carrier_gene_without_cds_entry_gets_a_not_checked_row(
 
 def test_step8_low_depth_apoe_reference_is_no_call() -> None:
     tm = _tm_merged().assign(status_sampleA="REF_LOW_DP", status_sampleB="REF_CONFIRMED")
-    md = _summary(tm_merged=tm)
+    md = _summary(tm_merged=tm, include_apoe=True)
     assert "- **sampleA:** `Unresolved" in md and "- **sampleB:** `ε3/ε3" in md
+    assert f"- _{step8._step7.APOE_CONTEXT}_" in md
 
 
 def test_step8_partner_without_bam_still_needs_fmr1_and_smn1_tests() -> None:

@@ -733,11 +733,14 @@ def render_plain_language_summary(
     male_x_snv: list[dict[str, Any]] | None = None,
     heading: list[str] | None = None,
     pgx_cards: dict[str, list[dict[str, Any]] | None] | None = None,
+    include_apoe: bool = False,
 ) -> str:
     """Auto-generate a clear, jargon-light summary synced to the live pipeline outputs.
 
     `heading` (from couple_heading) replaces the bare title line: title, versions header and identity lines.
-    `pgx_cards` maps each partner label to their medication card rows (load_pgx_card), for section 3B."""
+    `pgx_cards` maps each partner label to their medication card rows (load_pgx_card), for section 3B.
+    `include_apoe` (the owner's opt-in, D-10) prints section 3A, the partners' APOE diplotypes; off by default.
+    Sections B and C keep their letters either way."""
     m_name, f_name = title_label(male_lbl), title_label(fem_lbl)
     male_x_snv = male_x_snv or []
     # The 25% list counts only genes with a recessive (or unknown) inheritance mode; the rest are named apart
@@ -931,10 +934,16 @@ def render_plain_language_summary(
         "",
         "## 3. Personal Health, Medication (PGx) & Common Traits",
         "",
-        "### A. *APOE* (Cholesterol & Brain Aging Modifier)",
-        f"- **{m_name}:** `{m_apoe}`",
-        f"- **{f_name}:** `{f_apoe}`",
-        "",
+    ])
+    if include_apoe:
+        md.extend([
+            "### A. *APOE* (Cholesterol & Brain Aging Modifier)",
+            f"- **{m_name}:** `{m_apoe}`",
+            f"- **{f_name}:** `{f_apoe}`",
+            f"- _{_step7.APOE_CONTEXT}_",
+            "",
+        ])
+    md.extend([
         "### B. Pharmacogenomics (Medication Processing — CPIC Tier-1 Markers)",
     ])
     md.extend(_pgx_card_table(male_lbl, fem_lbl, pgx_cards or {}))
@@ -1069,6 +1078,8 @@ def main() -> None:
     )
     parser.add_argument("--run-failed", action="append", default=[], metavar="LABEL",
                         help="This partner's run_sample.sh failed: the reports say their results may be from an earlier run (repeatable)")
+    parser.add_argument("--include-apoe", action="store_true",
+                        help="Show both partners' APOE diplotypes in the plain-language summary (off by default)")
     args = parser.parse_args()
 
     male_lbl, fem_lbl = args.male, args.female
@@ -1657,6 +1668,7 @@ def main() -> None:
         ),
         # Read fresh, so a --from-existing-json re-render shows the card as Steps 10 and 11 last left it
         pgx_cards={lbl: load_pgx_card(rep) for lbl, rep in partners},
+        include_apoe=args.include_apoe,
     )
     plain_path = out_dir / "plain_language_summary.md"
     plain_path.write_text(plain_md, encoding="utf-8")

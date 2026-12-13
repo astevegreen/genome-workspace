@@ -221,6 +221,7 @@ def _check_summary(md: str) -> None:
     assert f"- **sampleA:** `Unresolved (rs429358={LOW_QUALITY}, rs7412=0/0 (REF))`" in md
     assert "- **sampleB:** `ε3/ε3" in md
     assert "ε3/ε4" not in md
+    assert f"- _{step8._step7.APOE_CONTEXT}_" in md
     # 3B: the card's phenotype (F-04), so a no-call marker reads as the card's Indeterminate, never as a genotype
     assert _row(md, "CYP2C19") == "| **CYP2C19** | Indeterminate | Normal Metabolizer | drugs-2c19 |"
     assert _row(md, "CYP2D6") == "| **CYP2D6** | Indeterminate | Intermediate Metabolizer | drugs-2d6 |"
@@ -232,6 +233,6 @@ def _check_summary(md: str) -> None:
 
 def test_step8_plain_summary_marker_cells(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _setup(tmp_path)
-    _check_summary(_run(monkeypatch, tmp_path))
+    _check_summary(_run(monkeypatch, tmp_path, "--include-apoe"))
     # The re-render reads couple_targeted_markers.tsv back (status and depth columns included)
-    _check_summary(_run(monkeypatch, tmp_path, "--from-existing-json"))
+    _check_summary(_run(monkeypatch, tmp_path, "--from-existing-json", "--include-apoe"))
