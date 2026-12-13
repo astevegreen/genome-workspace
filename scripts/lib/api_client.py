@@ -85,6 +85,11 @@ _SERVICE_LABELS = {"gnomad": "gnomAD", "ensembl": "Ensembl"}
 
 # The one error text gnomAD sends for a variant it does not hold; matched whole, never as a substring.
 GNOMAD_NOT_FOUND_MESSAGE = "variant not found"
+GNOMAD_GENE_NOT_FOUND_MESSAGE = "gene not found"
+
+
+class _Rejected(Exception):
+    """A parser's signal: the service answered with a JSON error of its own. Not an outage, not retried, not cached."""
 
 
 def _backoff(attempt: int, attempts: int) -> None:
@@ -237,9 +242,11 @@ class CachedAnnotationClient:
     ) -> Any:
         """Send with retry/backoff and return `parse(response)` for the first usable 200, else None.
 
-        `parse` raises for a 200 that is not a usable answer (garbled JSON, maintenance page). That counts as a
-        failure for the breaker. A definitive non-retryable status (e.g. 400, 404) returns None at once and
-        counts as the service being up. None also comes back when the breaker has skipped the service.
+        `parse` raises for a 200 that is not a usable answer. Only these count as failures for the breaker: a transport
+        error, a retryable status, and a 200 whose body is not a JSON object (a maintenance page). A parser that
+        raises `_Rejected` saw a JSON error from the service itself: the service is up, so the call returns None
+        at once without a retry and without counting. A definitive non-retryable status (e.g. 400, 404) is the
+        same. None also comes back when the breaker has skipped the service.
         """
         if service in self._tripped:
             return None
@@ -252,6 +259,9 @@ class CachedAnnotationClient:
             if resp is not None and resp.status_code == 200:
                 try:
                     value = parse(resp)
+                except _Rejected:
+                    self._note_answer(service)
+                    return None
                 except Exception:
                     value = None
                 if value is not None:
@@ -546,12 +556,19 @@ def _json_object(resp: Any) -> dict[str, Any]:
     return payload
 
 
+def _all_messages_are(errors: Any, expected: str) -> bool:
+    """True when every GraphQL error message is exactly `expected` (case and edge spaces ignored)."""
+    messages = [str(e.get("message", "")).strip().lower() if isinstance(e, dict) else "" for e in errors]
+    return bool(messages) and all(m == expected for m in messages)
+
+
 def _parse_gnomad_variant_reply(resp: Any) -> dict[str, Any]:
-    """Return {"variant": <dict or None>} for a real gnomAD answer; raise for anything else.
+    """Return {"variant": <dict or None>} for a real gnomAD answer.
 
     Real answers: a `data` object that has a `variant` key (null when gnomAD holds no such variant), or the
-    errors-only reply whose every message is exactly "Variant not found". A maintenance page, an unrelated
-    error, or an error text that merely contains "not found" is not an answer.
+    errors-only reply whose every message is exactly "Variant not found". Raises `_Rejected` for any other
+    GraphQL `errors` reply (the service is up; it just refused this variant) and ValueError for a body that is
+    not a JSON object or has neither errors nor data.variant (a maintenance page).
     """
     payload = _json_object(resp)
     data = payload.get("data")
@@ -560,20 +577,28 @@ def _parse_gnomad_variant_reply(resp: Any) -> dict[str, Any]:
     if errors:
         if variant:
             return {"variant": variant}
-        messages = [str(e.get("message", "")).strip().lower() if isinstance(e, dict) else "" for e in errors]
-        if messages and all(m == GNOMAD_NOT_FOUND_MESSAGE for m in messages):
+        if _all_messages_are(errors, GNOMAD_NOT_FOUND_MESSAGE):
             return {"variant": None}
-        raise ValueError("gnomAD returned an error that is not 'Variant not found'")
+        raise _Rejected("gnomAD returned an error that is not 'Variant not found'")
     if isinstance(data, dict) and "variant" in data:
         return {"variant": variant}
     raise ValueError("gnomAD reply has no data.variant")
 
 
 def _parse_gnomad_gene_reply(resp: Any) -> dict[str, Any]:
-    data = _json_object(resp).get("data")
-    if not isinstance(data, dict) or "gene" not in data:
-        raise ValueError("gnomAD gene reply has no data.gene")
-    return {"gene": data["gene"]}
+    """Return {"gene": <dict or None>} for a real answer; the exact "Gene not found" error means gene None."""
+    payload = _json_object(resp)
+    data = payload.get("data")
+    errors = payload.get("errors")
+    if isinstance(data, dict) and data.get("gene"):
+        return {"gene": data["gene"]}
+    if errors:
+        if _all_messages_are(errors, GNOMAD_GENE_NOT_FOUND_MESSAGE):
+            return {"gene": None}
+        raise _Rejected("gnomAD returned an error that is not 'Gene not found'")
+    if isinstance(data, dict) and "gene" in data:
+        return {"gene": None}
+    raise ValueError("gnomAD gene reply has no data.gene")
 
 
 def _parse_ensembl_lookup_reply(resp: Any) -> dict[str, Any]:
@@ -585,6 +610,8 @@ def _parse_ensembl_lookup_reply(resp: Any) -> dict[str, Any]:
 
 def _parse_vep_reply(resp: Any) -> list[dict[str, Any]]:
     items = resp.json()
+    if isinstance(items, dict) and items.get("error"):
+        raise _Rejected("Ensembl returned an error object")  # the service answered; it refused this batch
     if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
         raise ValueError("VEP reply is not a list of objects")
     return items

@@ -244,6 +244,86 @@ def test_a_maintenance_reply_counts_toward_the_breaker(tmp_path: Path, http) -> 
     assert len(fake.posts) == 5 and client._cache["gnomad_variants"] == {}
 
 
+def test_graphql_error_replies_mean_the_service_is_up_and_never_trip_the_breaker(tmp_path: Path, http) -> None:
+    reject = _Resp(200, {"errors": [{"message": "Invalid variant ID"}], "data": None})
+    fake = http(default=reject)
+    client = _client(tmp_path)
+    for i in range(12):
+        assert client.query_gnomad_variant(f"1-{i}-A-G")["gnomad_status"] == "api_error"
+    assert len(fake.posts) == 12  # one try each: not retried, and gnomAD is never skipped
+    assert not client._tripped and client._cache["gnomad_variants"] == {} and client._dirty is False
+
+
+def test_graphql_errors_in_between_reset_the_failure_count(tmp_path: Path, http) -> None:
+    reject = _Resp(200, {"errors": [{"message": "Syntax error"}], "data": None})
+    fake = http(post=[_Resp(503)] * 4 + [reject] + [_Resp(503)] * 4)
+    client = _client(tmp_path)
+    for i in range(3):
+        client.query_gnomad_variant(f"1-{i}-A-G")
+    assert not client._tripped and len(fake.posts) == 9
+
+
+@pytest.mark.parametrize("page", [
+    _Resp(200, bad_json=True),                    # an HTML maintenance page
+    _Resp(200, ["maintenance"]),
+    _Resp(200, "Down for maintenance"),
+    _Resp(200, {"message": "Down for maintenance"}),  # an object, but neither data nor errors
+])
+def test_five_maintenance_pages_in_a_row_trip_the_breaker(tmp_path: Path, http, capsys, page: _Resp) -> None:
+    fake = http(default=page)
+    client = _client(tmp_path)
+    for i in range(9):
+        assert client.query_gnomad_variant(f"1-{i}-A-G")["gnomad_status"] == "api_error"
+    assert len(fake.posts) == 5 and client._tripped == {"gnomad"}
+    assert capsys.readouterr().out.count("[api] gnomAD") == 1
+
+
+def test_gene_graphql_error_is_not_retried_and_does_not_count(tmp_path: Path, http) -> None:
+    reject = _Resp(200, {"errors": [{"message": "Internal server error"}], "data": None})
+    fake = http(post=[reject] * 10, get=[_Resp(404)] * 10)
+    client = _client(tmp_path)
+    for i in range(10):
+        assert client.query_gnomad_gene(f"GENE{i}")["gene_name"] == ""
+    assert len(fake.gnomad_posts()) == 10 and not client._tripped
+    assert client._cache["gnomad_genes"] == {}
+
+
+@pytest.mark.parametrize("data", [None, {"gene": None}])
+def test_exact_gene_not_found_is_a_real_answer(tmp_path: Path, http, data: Any) -> None:
+    fake = http(post=[_Resp(200, {"errors": [{"message": " Gene NOT found "}], "data": data})],
+                get=[_Resp(404)])
+    client = _client(tmp_path)
+    assert client.query_gnomad_gene("NOSUCH") == {"gene_name": "", "ensembl_id": "", "pLI": None, "LOEUF": None}
+    assert len(fake.posts) == 1  # not retried
+    assert "NOSUCH" in client._cache["gnomad_genes"]  # gnomAD answered, so the empty entry is a real answer
+    assert client.query_gnomad_gene("NOSUCH")["gene_name"] == "" and len(fake.posts) == 1
+
+
+def test_gene_not_found_with_another_error_is_not_cached(tmp_path: Path, http) -> None:
+    http(post=[_Resp(200, {"errors": [{"message": "Gene not found"}, {"message": "Timeout"}], "data": None})],
+         get=[_Resp(404)])
+    client = _client(tmp_path)
+    client.query_gnomad_gene("NOSUCH")
+    assert client._cache["gnomad_genes"] == {}
+
+
+def test_vep_error_object_means_the_service_is_up(tmp_path: Path, http) -> None:
+    fake = http(default=_Resp(200, {"error": "Too many variants"}))
+    client = _client(tmp_path)
+    for _ in range(8):
+        res = client.query_ensembl_vep_batch(_vep_input(1))
+        assert res["v0"]["vep_status"] == "api_error"
+    assert len(fake.vep_posts()) == 8 and not client._tripped and client._cache["ensembl_vep"] == {}
+
+
+def test_vep_non_object_maintenance_replies_trip_the_breaker(tmp_path: Path, http) -> None:
+    fake = http(default=_Resp(200, bad_json=True))
+    client = _client(tmp_path)
+    for _ in range(8):
+        client.query_ensembl_vep_batch(_vep_input(1))
+    assert len(fake.vep_posts()) == 5 and client._tripped == {"ensembl"}
+
+
 def test_gene_maintenance_reply_is_not_cached(tmp_path: Path, http) -> None:
     http(post=[_Resp(200, {"data": None})] * 3, get=[_Resp(200, {"message": "maintenance"})] * 3)
     client = _client(tmp_path)
