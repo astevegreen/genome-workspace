@@ -42,6 +42,7 @@ from lib.genomics import (
     is_strong_conflicting,
     load_gencode_cds,
     require_contig,
+    resolve_gencode_cds,
 )
 from lib.identity import GRCH38_X_PARS, identity_line, identity_title_prefix, load_bam_results, load_identity_qc
 from lib.report_md import md_cell
@@ -1147,7 +1148,7 @@ def main() -> None:
         male_sv = _read_exonic_sv_tsv(male_rep / "cnv_sv_exonic_clinical.tsv")
         fem_sv = _read_exonic_sv_tsv(fem_rep / "cnv_sv_exonic_clinical.tsv")
 
-        _, cds_by_gene = load_gencode_cds(REFERENCE_DIR / "gencode.v46.cds.nochr.bed.gz")
+        _, cds_by_gene = load_gencode_cds(resolve_gencode_cds(REFERENCE_DIR)[0])
 
         # 1. Gene-level matching (explicitly separating SNV/indel matches from SV+SV-only overlaps!)
         male_by_gene: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -1427,7 +1428,7 @@ def main() -> None:
     md.extend([
         "",
         "## 3. Reciprocal Partner-Gene Audit & Rare/Novel Coding Variant Rescue",
-        "_For every non-X/MT gene where one partner carries a non-artifact ClinVar P/LP or strong Conflicting P/LP variant, we verified the other partner's strict gVCF coding coverage (`>=10x PASS`, conservative `MinDP`) AND sent every variant call in all GENCODE v46 CDS exons (±10 bp splice junctions) to Ensembl VEP + gnomAD v4 to find rare (`AF < 1%` or absent) `HIGH`/`MODERATE` impact variants. A call VEP could not annotate is not assessed and is counted in the table._",
+        f"_For every non-X/MT gene where one partner carries a non-artifact ClinVar P/LP or strong Conflicting P/LP variant, we verified the other partner's strict gVCF coding coverage (`>=10x PASS`, conservative `MinDP`) AND sent every variant call in all GENCODE {ref_meta['gencode_release']} CDS exons (±10 bp splice junctions) to Ensembl VEP + gnomAD v4 to find rare (`AF < 1%` or absent) `HIGH`/`MODERATE` impact variants. A call VEP could not annotate is not assessed and is counted in the table._",
         "",
         "| Carrier | Gene | MOI | Carrier Variant (rsID) | Evidence | Partner Checked | Partner CDS ≥10x (`PASS`) | Partner Rare Coding/Splice Variants (`AF<1%`) | Partner Exonic SVs |",
         "|---|---|---|---|---|---|---:|---|---:|",

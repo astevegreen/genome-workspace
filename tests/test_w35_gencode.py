@@ -149,3 +149,33 @@ def test_setup_with_no_bed_fetches_the_v50_gtf(tree):  # noqa: F811
     assert proc.returncode != 0
     url = "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_50/gencode.v50.basic.annotation.gtf.gz"
     assert url in proc.stderr
+
+
+# ---------------------------------------------------------------- Step 8 (couple screen)
+
+@pytest.mark.parametrize("release", ["46", "50"])
+def test_step8_reads_the_resolved_bed_and_names_its_release(tmp_path, monkeypatch, release):
+    import test_couple_carrier_screen as t8
+
+    t8._setup_fresh_run(tmp_path)
+    ref = tmp_path / "data" / "reference"
+    if release == "50":  # only the new BED is built
+        (ref / OLD_BED).rename(ref / NEW_BED)
+    api = t8.FakeApi(vep={"1-1080-C-T": {"impact": "MODERATE", "consequence": "missense_variant", "hgvsp": "p.Syn1X"},
+                          "1-1050-A-G": {"impact": "LOW", "consequence": "synonymous_variant"}})
+    monkeypatch.setattr(t8.step8, "REPO_ROOT", tmp_path)
+    from lib import versions
+    monkeypatch.setattr(versions, "REPO_ROOT", tmp_path)  # the header's Data line reads the same reference folder
+    monkeypatch.setattr(t8.step8, "REFERENCE_DIR", ref)
+    monkeypatch.setattr(t8.step8, "CachedAnnotationClient", lambda *a, **k: api)
+    monkeypatch.setattr(sys, "argv", ["08", "--male", "sampleA", "--female", "sampleB"])
+    t8.step8.main()
+
+    out = tmp_path / "results" / "reports" / "couple"
+    payload = t8.json.loads((out / "couple_carrier_screen.json").read_text(encoding="utf-8"))
+    assert payload["reference_metadata"]["gencode_release"] == f"v{release}"
+    assert payload["partner_rescue"]  # the CDS BED was found and read
+    text = "\n".join(p.read_text(encoding="utf-8") for p in out.glob("*.md"))
+    assert f"in all GENCODE v{release} CDS exons" in text
+    other = "46" if release == "50" else "50"
+    assert f"GENCODE v{other}" not in text
