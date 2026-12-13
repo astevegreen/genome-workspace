@@ -59,6 +59,10 @@ from lib.ugt1a1 import analyze_ta_repeat, counts_label
 REPO_ROOT = SCRIPT_DIR.parent
 DEFAULT_TOOLS_DIR = Path.home() / ".local" / "opt" / "wgs_tools"
 DEFAULT_BIN_DIR = Path.home() / ".local" / "bin"
+# Repeat loci the ExpansionHunter v5 bundle lacks, appended to its catalog for each run. Written with 'chr' contigs
+# and 0-based, end-exclusive ReferenceRegions, as in the bundle's hg38/ catalog; the 'chr' is dropped for a
+# no-chr alignment. FGF14 (SCA27B): STRchive's hg38 ExpansionHunter catalog entry, checked against the hg38 reference.
+CUSTOM_EH_LOCI = REPO_ROOT / "config" / "expansion_hunter" / "custom_loci.json"
 
 # Clinical repeat-size thresholds (repeat units) for key ExpansionHunter GRCh38 loci.
 # Sources: ACMG / GeneReviews / Illumina ExpansionHunter clinical reference thresholds.
@@ -99,6 +103,10 @@ REPEAT_THRESHOLDS: dict[str, dict[str, Any]] = {
     "NIPA1": {"condition": "ALS Susceptibility Modifier (NIPA1)", "moi": "Risk", "normal_max": 10, "intermediate_max": 10, "pathogenic_min": 11},
     "GIPC1": {"condition": "Oculopharyngodistal Myopathy 2 (OPDM2)", "moi": "AD", "normal_max": 32, "intermediate_max": 72, "pathogenic_min": 73},
     "NOTCH2NL": {"condition": "Neuronal Intranuclear Inclusion Disease (NIID)", "moi": "AD", "normal_max": 41, "intermediate_max": 64, "pathogenic_min": 65},
+    # FGF14 intron 1 GAA repeat (SCA27B), not in the v5 bundle: it comes from CUSTOM_EH_LOCI (owner decision D-21).
+    # Bands as STRipy gives them: normal up to 179, intermediate 180-249, pathogenic from 250 (Pellerin et al. 2023,
+    # Rafehi et al. 2023; 250-300 is reported with incomplete penetrance).
+    "FGF14": {"condition": "Spinocerebellar Ataxia Type 27B (SCA27B)", "moi": "AD", "normal_max": 179, "intermediate_max": 249, "pathogenic_min": 250},
 }
 
 PRIORITY_REPEAT_LOCI = ("FMR1", "HTT", "C9ORF72", "DMPK", "FXN", "ATXN1", "ATXN2", "ATXN3", "ATXN7", "CACNA1A", "AR", "RFC1")
@@ -310,6 +318,10 @@ def run_expansion_hunter(
     eh_dir.mkdir(parents=True, exist_ok=True)
     prefix = eh_dir / sample_label
     out_json = Path(f"{prefix}.json")
+    # The run's catalog mirrors the bundle's layout (hg38/ or grch38/) under the output folder
+    run_catalog = eh_dir / catalog.parent.name / catalog.name
+    run_catalog.parent.mkdir(exist_ok=True)
+    catalog = write_run_catalog(catalog, has_chr, run_catalog)
 
     cmd = [
         eh_bin,
@@ -362,6 +374,44 @@ def expansion_hunter_catalog(has_chr: bool) -> Path:
     tools_dir = Path(os.environ.get("WGS_TOOLS_DIR", str(DEFAULT_TOOLS_DIR)))
     cat_root = tools_dir / "ExpansionHunter-v5.0.0-linux_x86_64" / "variant_catalog"
     return cat_root / "hg38" / "variant_catalog.json" if has_chr else cat_root / "grch38" / "variant_catalog.nochr.json"
+
+
+def custom_eh_loci(has_chr: bool, path: Path | None = None) -> list[dict[str, Any]]:
+    """The repo's extra ExpansionHunter loci (CUSTOM_EH_LOCI), with contig names matching the alignment's; [] when
+    the file is missing or unreadable."""
+    try:
+        data = json.loads((path or CUSTOM_EH_LOCI).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    loci: list[dict[str, Any]] = []
+    for entry in data if isinstance(data, list) else []:
+        if not isinstance(entry, dict) or not entry.get("LocusId"):
+            continue
+        entry = dict(entry)
+        region = entry.get("ReferenceRegion")
+        regions = region if isinstance(region, list) else [region]
+        fixed = [r if has_chr or not isinstance(r, str) else r.removeprefix("chr") for r in regions]
+        entry["ReferenceRegion"] = fixed if isinstance(region, list) else fixed[0]
+        loci.append(entry)
+    return loci
+
+
+def write_run_catalog(bundle_catalog: Path, has_chr: bool, dest: Path, custom: Path | None = None) -> Path:
+    """The catalog ExpansionHunter runs with: the bundle's loci plus the custom loci it lacks, written to dest.
+    Returns the bundle catalog itself when there is nothing to add or it can't be read as a list."""
+    extra = custom_eh_loci(has_chr, custom)
+    try:
+        bundle = json.loads(bundle_catalog.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return bundle_catalog
+    if not isinstance(bundle, list):
+        return bundle_catalog
+    present = {e.get("LocusId") for e in bundle if isinstance(e, dict)}
+    extra = [e for e in extra if e["LocusId"] not in present]
+    if not extra:
+        return bundle_catalog
+    dest.write_text(json.dumps(bundle + extra, indent=2) + "\n", encoding="utf-8")
+    return dest
 
 
 def catalog_has_chr(catalog: Path) -> bool | None:
@@ -1497,7 +1547,8 @@ def caller_fingerprints(has_chr: bool) -> dict[str, dict[str, str | None] | None
     t1k_dir = Path(os.path.realpath(t1k)).parent if t1k else None
     return {
         "expansion_hunter": None if eh is None else {
-            "tool": _file_fingerprint(eh), "catalog": _file_fingerprint(expansion_hunter_catalog(has_chr))},
+            "tool": _file_fingerprint(eh), "catalog": _file_fingerprint(expansion_hunter_catalog(has_chr)),
+            "custom_loci": _file_fingerprint(CUSTOM_EH_LOCI)},
         "smn": _script_fingerprint(find_tool("smn_caller.py")),
         "cyrius": _script_fingerprint(find_tool("star_caller.py")),
         "t1k": None if t1k is None or t1k_dir is None else {
