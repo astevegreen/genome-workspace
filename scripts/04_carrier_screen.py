@@ -56,6 +56,16 @@ _CATEGORY_PRIORITY = {"PLP": 3, "CONFLICTING_PLP": 2, "RISK_OR_DRUG": 1}
 COMPHET_QC_TIERS = frozenset({"HIGH", "MODERATE"})
 _QC_TIER_RANK = {"HIGH": 0, "MODERATE": 1, "LOW_CONFIDENCE": 2}
 
+# D-4 (F-03): the note a single het carries when it is filed as carrier status rather than as a dominant finding
+GENCC_AD_AR_CARRIER_NOTE = (
+    "GenCC also lists a dominant form of this condition. One variant is reported here as carrier status; "
+    "a genetic counsellor can say whether the dominant form applies."
+)
+ACMG_SF_BIALLELIC_CARRIER_NOTE = (
+    "ACMG reports this gene only when two variants are found (HFE: only p.C282Y homozygotes). "
+    "One variant is carrier status."
+)
+
 # Genotype quality a call needs; a call with no GQ counts as below it. Step 5's LoF scan uses the same rule (DEC-4)
 MIN_GQ = 20
 
@@ -434,6 +444,33 @@ def acmg_sf_biallelic_unmet(h: dict[str, Any]) -> bool:
     return not (hom or h.get("potential_comphet"))
 
 
+def _single_het(h: dict[str, Any]) -> bool:
+    return h.get("zygosity") == "HET" and not h.get("potential_comphet")
+
+
+def gencc_ad_ar_single_het(h: dict[str, Any]) -> bool:
+    """True for a single het (no potential compound het) in a gene GenCC lists with dominant and recessive forms.
+
+    D-4 files it as carrier status, not as a dominant finding. An ACMG SF gene is left out: ACMG reports its dominant
+    genes on one variant, and its recessive genes are `acmg_sf_biallelic_unmet`'s.
+    """
+    return h.get("moi") == "AD/AR" and _single_het(h) and not h.get("acmg_sf")
+
+
+def carrier_note(h: dict[str, Any]) -> str:
+    """The D-4 note for a single het filed as carrier status in an AD/AR or ACMG SF recessive gene; "" otherwise.
+
+    Reads `acmg_sf_biallelic_unmet` and `potential_comphet`, so call it after `stratify_hits` has set them.
+    """
+    if not _single_het(h):
+        return ""
+    if h.get("acmg_sf_biallelic_unmet"):
+        return ACMG_SF_BIALLELIC_CARRIER_NOTE
+    if gencc_ad_ar_single_het(h):
+        return GENCC_AD_AR_CARRIER_NOTE
+    return ""
+
+
 def comphet_qc_ok(h: dict[str, Any]) -> bool:
     """True when a het call's QC tier lets it count toward a potential compound het."""
     return h.get("qc_tier") in COMPHET_QC_TIERS
@@ -477,18 +514,22 @@ def stratify_hits(
     for h in plp_hits:
         h["potential_comphet"] = id(h) in eligible_ids and h["gene"] in comphet_genes
     # Step 8 reads this flag too, so a single het in a biallelic-only ACMG SF gene stays out of its dominant list
+    # carrier_note (D-4) goes into the TSVs and the JSON; Step 8 shows it with the partner check
     for h in hits:
         h["acmg_sf_biallelic_unmet"] = acmg_sf_biallelic_unmet(h)
+        h["carrier_note"] = carrier_note(h)
 
     for h in plp_hits:
         biallelic_unmet = h["acmg_sf_biallelic_unmet"]
-        incidental = (h["acmg_sf"] or h["moi"] in ("AD", "AD/AR", "MT")) and not biallelic_unmet
+        # D-4: a single het in a GenCC AD/AR gene is carrier status, not a dominant finding
+        ad_ar_single = gencc_ad_ar_single_het(h)
+        incidental = (h["acmg_sf"] or h["moi"] in ("AD", "AD/AR", "MT")) and not biallelic_unmet and not ad_ar_single
         if incidental:
             buckets["incidental_ad_acmg"].append(h)
 
         if h["zygosity"] in ("HOM_ALT", "HEMI_ALT") or h["potential_comphet"]:
             buckets["hom_hemi_comphet"].append(h)
-        elif (h["moi"] in ("AR", "XL") or biallelic_unmet) and h["zygosity"] == "HET":
+        elif (h["moi"] in ("AR", "XL") or biallelic_unmet or ad_ar_single) and h["zygosity"] == "HET":
             buckets["carrier_ar_xl"].append(h)
         elif not incidental:
             buckets["plp_unknown_moi"].append(h)
