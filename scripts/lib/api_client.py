@@ -5,9 +5,10 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import shutil
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import requests
 
@@ -73,6 +74,19 @@ query GeneConstraint($geneSymbol: String!, $referenceGenome: ReferenceGenomeId!)
 """
 
 
+# HTTP statuses worth another try; any other non-200 status is a definitive answer from the service.
+_RETRYABLE_STATUSES = (429, 500, 502, 503, 504)
+
+# Circuit breaker: after this many consecutive failed requests to one service (gnomAD, Ensembl), the rest of its
+# calls this run are skipped. One gnomAD or VEP call already makes 4 tries with backoff, so 5 in a row means one whole
+# call failed and the next one confirmed it, while a single 503 followed by a success never trips it. 0 turns it off.
+BREAKER_THRESHOLD = 5
+_SERVICE_LABELS = {"gnomad": "gnomAD", "ensembl": "Ensembl"}
+
+# The one error text gnomAD sends for a variant it does not hold; matched whole, never as a substring.
+GNOMAD_NOT_FOUND_MESSAGE = "variant not found"
+
+
 def _backoff(attempt: int, attempts: int) -> None:
     """Sleep before the next retry; never after the final attempt, when nothing follows."""
     if attempt < attempts - 1:
@@ -80,7 +94,11 @@ def _backoff(attempt: int, attempts: int) -> None:
 
 
 class CachedAnnotationClient:
-    """Disk-backed JSON cache for gnomAD v4 & Ensembl API lookups with TTL & retries."""
+    """Disk-backed JSON cache for gnomAD v4 & Ensembl API lookups with TTL, retries and a circuit breaker.
+
+    Only real answers are cached. An outage, a throttle, a maintenance page or a skipped call comes back as
+    "api_error" and is never written to the cache, so a later run asks again.
+    """
 
     def __init__(
         self,
@@ -88,10 +106,14 @@ class CachedAnnotationClient:
         sleep_sec: float = 0.35,
         max_age_days: int = 365,
         refresh: bool | None = None,
+        breaker_after: int = BREAKER_THRESHOLD,
     ) -> None:
         self.cache_path = cache_path
         self.sleep_sec = sleep_sec
         self._dirty = False
+        self._breaker_after = breaker_after
+        self._failures: dict[str, int] = {}
+        self._tripped: set[str] = set()
         now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
         self._cache: dict[str, Any] = {
             "_meta": {"created_at": now_iso, "updated_at": now_iso},
@@ -105,8 +127,8 @@ class CachedAnnotationClient:
             else os.environ.get("REFRESH_API_CACHE", "").strip() in ("1", "true", "yes")
         )
         if not force_refresh and cache_path.exists():
-            try:
-                loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+            loaded = self._read_cache_file()
+            if loaded is not None:
                 meta = loaded.get("_meta") if isinstance(loaded.get("_meta"), dict) else {}
                 created_str = meta.get("created_at")
                 expired = False
@@ -132,20 +154,121 @@ class CachedAnnotationClient:
                             self._cache[k] = loaded[k]
                 else:
                     self._dirty = True
-            except Exception:
-                pass
         elif force_refresh:
             self._dirty = True
 
+    def _read_cache_file(self) -> dict[str, Any] | None:
+        """Read the cache file. A corrupt one is logged and moved to `<name>.corrupt-<timestamp>`, never ignored."""
+        try:
+            text = self.cache_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            print(f"[api] cannot read the API cache {self.cache_path.name} ({exc}); starting with an empty cache.")
+            return None
+        except UnicodeDecodeError:
+            return self._quarantine_corrupt_cache("it is not valid UTF-8 text")
+        try:
+            loaded = json.loads(text)
+        except ValueError as exc:
+            return self._quarantine_corrupt_cache(f"it is not valid JSON ({exc})")
+        if not isinstance(loaded, dict):
+            return self._quarantine_corrupt_cache("its top level is not a JSON object")
+        return loaded
+
+    def _quarantine_corrupt_cache(self, reason: str) -> None:
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup = self.cache_path.with_name(f"{self.cache_path.name}.corrupt-{stamp}")
+        n = 1
+        while backup.exists():
+            backup = self.cache_path.with_name(f"{self.cache_path.name}.corrupt-{stamp}-{n}")
+            n += 1
+        try:
+            shutil.move(str(self.cache_path), str(backup))
+            where = f"saved as {backup.name}"
+        except OSError as exc:
+            where = f"and could not be backed up ({exc})"
+        print(
+            f"[api] the API cache {self.cache_path.name} is corrupt: {reason}. "
+            f"It was {where}; starting with an empty cache, so every lookup is asked again."
+        )
+        return None
+
     def save(self) -> None:
+        """Write the cache atomically: a per-process temp file, then os.replace. Call it from a finally block."""
         if not self._dirty:
             return
         self._cache["_meta"]["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.cache_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(self._cache, indent=2), encoding="utf-8")
-        tmp.replace(self.cache_path)
+        tmp = self.cache_path.with_name(f"{self.cache_path.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(json.dumps(self._cache, indent=2), encoding="utf-8")
+            os.replace(tmp, self.cache_path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         self._dirty = False
+
+    # ------------------------------------------------------------------ circuit breaker and request loop
+
+    def _note_failure(self, service: str) -> None:
+        """Count one failed request; after `breaker_after` in a row, skip the rest of the service's calls."""
+        n = self._failures.get(service, 0) + 1
+        self._failures[service] = n
+        if self._breaker_after > 0 and n >= self._breaker_after and service not in self._tripped:
+            self._tripped.add(service)
+            label = _SERVICE_LABELS.get(service, service)
+            print(
+                f"[api] {label}: {n} requests in a row failed (offline, throttled or down). "
+                f"Skipping the remaining {label} calls this run; they read \"not checked\", never \"absent\", "
+                f"and nothing is cached for them."
+            )
+
+    def _note_answer(self, service: str) -> None:
+        self._failures[service] = 0
+
+    def _call(
+        self,
+        service: str,
+        send: Callable[[], Any],
+        *,
+        attempts: int,
+        throttle: float,
+        parse: Callable[[Any], Any],
+        retry_unusable: bool = True,
+    ) -> Any:
+        """Send with retry/backoff and return `parse(response)` for the first usable 200, else None.
+
+        `parse` raises for a 200 that is not a usable answer (garbled JSON, maintenance page). That counts as a
+        failure for the breaker. A definitive non-retryable status (e.g. 400, 404) returns None at once and
+        counts as the service being up. None also comes back when the breaker has skipped the service.
+        """
+        if service in self._tripped:
+            return None
+        for attempt in range(attempts):
+            try:
+                resp = send()
+                time.sleep(throttle)
+            except Exception:
+                resp = None
+            if resp is not None and resp.status_code == 200:
+                try:
+                    value = parse(resp)
+                except Exception:
+                    value = None
+                if value is not None:
+                    self._note_answer(service)
+                    return value
+                self._note_failure(service)
+                if not retry_unusable:
+                    return None
+            elif resp is not None and resp.status_code not in _RETRYABLE_STATUSES:
+                self._note_answer(service)
+                return None
+            else:
+                self._note_failure(service)
+            if service in self._tripped:
+                return None
+            _backoff(attempt, attempts)
+        return None
 
     def query_gnomad_variant(self, variant_id: str) -> dict[str, Any]:
         """Fetch gnomAD v4 AF, popmax (over GNOMAD_POPMAX_GROUPS), and homozygote count with explicit status."""
@@ -175,7 +298,11 @@ class CachedAnnotationClient:
         return out
 
     def _fetch_gnomad_variant(self, variant_id: str) -> dict[str, Any]:
-        """Query gnomAD for one variant and cache an "ok" or "absent" answer; "api_error" is not cached."""
+        """Query gnomAD for one variant and cache an "ok" or "absent" answer; "api_error" is not cached.
+
+        "absent" is cached only for a real answer: the exact "Variant not found" error, or a reply that carries
+        `data.variant: null`. A maintenance page, a garbled body or any other error text is "api_error".
+        """
         out: dict[str, Any] = {
             "gnomad_af": None,
             "gnomad_popmax_af": None,
@@ -184,41 +311,23 @@ class CachedAnnotationClient:
             "gnomad_source": "",
             "gnomad_status": "api_error",
         }
-        resp = None
-        for attempt in range(4):
-            try:
-                resp = requests.post(
-                    GNOMAD_API,
-                    json={
-                        "query": GNOMAD_VARIANT_QUERY,
-                        "variables": {"variantId": variant_id, "datasetId": "gnomad_r4"},
-                    },
-                    timeout=20,
-                )
-                time.sleep(self.sleep_sec)
-                if resp.status_code == 200:
-                    break
-                if resp.status_code in (429, 500, 502, 503, 504):
-                    _backoff(attempt, 4)
-                    continue
-                return out
-            except Exception:
-                _backoff(attempt, 4)
-        if resp is None or resp.status_code != 200:
-            return out
+        variables = {"variantId": variant_id, "datasetId": "gnomad_r4"}
+        answer = self._call(
+            "gnomad",
+            lambda: requests.post(
+                GNOMAD_API, json={"query": GNOMAD_VARIANT_QUERY, "variables": variables}, timeout=20
+            ),
+            attempts=4,
+            throttle=self.sleep_sec,
+            parse=_parse_gnomad_variant_reply,
+            retry_unusable=False,
+        )
+        if answer is None:
+            return out  # no usable answer (or the service is skipped): "not checked", nothing cached
         try:
-            payload = resp.json()
-            if "errors" in payload and not (payload.get("data") or {}).get("variant"):
-                # gnomAD returns an error message "Variant not found" when truly absent
-                errs = " ".join(str(e.get("message", "")) for e in payload["errors"]).lower()
-                if "not found" in errs:
-                    out["gnomad_status"] = "absent"
-                    self._cache["gnomad_variants"][variant_id] = dict(out)
-                    self._dirty = True
-                return out
-
-            data = (payload.get("data") or {}).get("variant")
+            data = answer["variant"]
             if not data:
+                # gnomAD answered, and does not hold this variant
                 out["gnomad_status"] = "absent"
                 self._cache["gnomad_variants"][variant_id] = dict(out)
                 self._dirty = True
@@ -280,61 +389,51 @@ class CachedAnnotationClient:
         if cached:
             return dict(cached)
 
-        got_response = False
-        for attempt in range(3):
-            try:
-                resp = requests.post(
-                    GNOMAD_API,
-                    json={
-                        "query": GNOMAD_GENE_QUERY,
-                        "variables": {"geneSymbol": gene_symbol, "referenceGenome": "GRCh38"},
-                    },
-                    timeout=15,
-                )
-                time.sleep(self.sleep_sec)
-                if resp.status_code == 200:
-                    g = (resp.json().get("data") or {}).get("gene")
-                    # Only a parsed answer counts: a garbled 200 must not get an empty entry cached
-                    got_response = True
-                    if g:
-                        out["gene_name"] = g.get("name") or ""
-                        out["ensembl_id"] = g.get("gene_id") or ""
-                        c = g.get("gnomad_constraint") or {}
-                        if c.get("pLI") is not None:
-                            out["pLI"] = round(float(c["pLI"]), 3)
-                        if c.get("oe_lof_upper") is not None:
-                            out["LOEUF"] = round(float(c["oe_lof_upper"]), 3)
-                    break
-                if resp.status_code in (429, 500, 502, 503, 504):
-                    _backoff(attempt, 3)
-                    continue
-                break
-            except Exception:
-                _backoff(attempt, 3)
+        gnomad_reply = self._call(
+            "gnomad",
+            lambda: requests.post(
+                GNOMAD_API,
+                json={
+                    "query": GNOMAD_GENE_QUERY,
+                    "variables": {"geneSymbol": gene_symbol, "referenceGenome": "GRCh38"},
+                },
+                timeout=15,
+            ),
+            attempts=3,
+            throttle=self.sleep_sec,
+            parse=_parse_gnomad_gene_reply,
+        )
+        # Only a parsed answer counts: a garbled or maintenance 200 must not get an empty entry cached
+        gnomad_answered = gnomad_reply is not None
+        g = gnomad_reply["gene"] if gnomad_reply else None
+        if g:
+            out["gene_name"] = g.get("name") or ""
+            out["ensembl_id"] = g.get("gene_id") or ""
+            c = g.get("gnomad_constraint") or {}
+            if c.get("pLI") is not None:
+                out["pLI"] = round(float(c["pLI"]), 3)
+            if c.get("oe_lof_upper") is not None:
+                out["LOEUF"] = round(float(c["oe_lof_upper"]), 3)
 
         if not out["gene_name"]:
-            for attempt in range(3):
-                try:
-                    r = requests.get(
-                        f"{ENSEMBL_API}/lookup/symbol/homo_sapiens/{gene_symbol}",
-                        headers={"Accept": "application/json"},
-                        timeout=10,
-                    )
-                    time.sleep(self.sleep_sec)
-                    if r.status_code == 200:
-                        j = r.json()
-                        got_response = True
-                        out["gene_name"] = (j.get("description") or "").split(" [Source:")[0]
-                        out["ensembl_id"] = j.get("id") or out["ensembl_id"]
-                        break
-                    if r.status_code in (429, 500, 502, 503, 504):
-                        _backoff(attempt, 3)
-                        continue
-                    break
-                except Exception:
-                    _backoff(attempt, 3)
+            j = self._call(
+                "ensembl",
+                lambda: requests.get(
+                    f"{ENSEMBL_API}/lookup/symbol/homo_sapiens/{gene_symbol}",
+                    headers={"Accept": "application/json"},
+                    timeout=10,
+                ),
+                attempts=3,
+                throttle=self.sleep_sec,
+                parse=_parse_ensembl_lookup_reply,
+            )
+            if j is not None:
+                out["gene_name"] = (j.get("description") or "").split(" [Source:")[0]
+                out["ensembl_id"] = j.get("id") or out["ensembl_id"]
 
-        if got_response:
+        # A fallback answer from Ensembl alone has no constraint scores: cache it only when gnomAD answered too,
+        # so a gnomAD outage does not freeze "no constraint data" for the cache's whole lifetime
+        if gnomad_answered:
             self._cache["gnomad_genes"][gene_symbol] = dict(out)
             self._dirty = True
         return out
@@ -365,41 +464,32 @@ class CachedAnnotationClient:
         for i in range(0, len(to_fetch), 100):
             batch = to_fetch[i : i + 100]
             vep_lines = [x[2] for x in batch]
-            resp = None
-            for attempt in range(4):
-                try:
-                    resp = requests.post(
-                        ENSEMBL_VEP_URL,
-                        headers={"Content-Type": "application/json", "Accept": "application/json"},
-                        json={"variants": vep_lines, "canonical": 1, "hgvs": 1},
-                        timeout=35,
-                    )
-                    time.sleep(0.25)
-                    if resp.status_code == 200:
-                        break
-                    if resp.status_code in (429, 500, 502, 503, 504):
-                        _backoff(attempt, 4)
-                        continue
-                    break
-                except Exception:
-                    _backoff(attempt, 4)
-
-            if resp is None or resp.status_code != 200:
+            items = self._call(
+                "ensembl",
+                lambda: requests.post(
+                    ENSEMBL_VEP_URL,
+                    headers={"Content-Type": "application/json", "Accept": "application/json"},
+                    json={"variants": vep_lines, "canonical": 1, "hgvs": 1},
+                    timeout=35,
+                ),
+                attempts=4,
+                throttle=0.25,
+                parse=_parse_vep_reply,
+                retry_unusable=False,
+            )
+            if items is None:
                 for vid, _, _ in batch:
-                    results[vid] = {
-                        "impact": "",
-                        "consequence": "",
-                        "hgvsc": "",
-                        "hgvsp": "",
-                        "vep_status": "api_error",
-                    }
+                    results[vid] = _vep_not_checked()
                 continue
 
             try:
-                returned_vids: set[str] = set()
-                for item in resp.json():
+                # Build into locals first: a reply that breaks half way must leave no partial cache entries
+                batch_results: dict[str, dict[str, Any]] = {}
+                for item in items:
                     vid = item.get("id", "")
-                    target_gene = gene_by_vid.get(vid, "")
+                    if vid not in gene_by_vid:
+                        continue
+                    target_gene = gene_by_vid[vid]
                     best_tc = None
                     for tc in item.get("transcript_consequences") or []:
                         if tc.get("gene_symbol") == target_gene and tc.get("canonical") == 1:
@@ -410,7 +500,7 @@ class CachedAnnotationClient:
                             if tc.get("gene_symbol") == target_gene:
                                 best_tc = tc
                                 break
-                    info = (
+                    batch_results[vid] = (
                         {
                             "impact": best_tc.get("impact", ""),
                             "consequence": ",".join(best_tc.get("consequence_terms") or []),
@@ -427,31 +517,77 @@ class CachedAnnotationClient:
                             "vep_status": "ok",
                         }
                     )
-                    results[vid] = info
-                    self._cache["ensembl_vep"][f"{vid}|{target_gene}"] = dict(info)
-                    returned_vids.add(vid)
-                for vid, gene, _ in batch:
-                    if vid not in returned_vids:
-                        empty = {
-                            "impact": "",
-                            "consequence": "",
-                            "hgvsc": "",
-                            "hgvsp": "",
-                            "vep_status": "ok",
-                        }
-                        results[vid] = empty
-                        self._cache["ensembl_vep"][f"{vid}|{gene}"] = empty
-                self._dirty = True
             except Exception:
                 for vid, _, _ in batch:
-                    results[vid] = {
-                        "impact": "",
-                        "consequence": "",
-                        "hgvsc": "",
-                        "hgvsp": "",
-                        "vep_status": "api_error",
-                    }
+                    results[vid] = _vep_not_checked()
+                continue
+
+            for vid, gene, _ in batch:
+                info = batch_results.get(vid)
+                if info is None:
+                    # VEP answered but left this variant out: not checked, and not cached as "no impact"
+                    results[vid] = _vep_not_checked()
+                else:
+                    results[vid] = info
+                    self._cache["ensembl_vep"][f"{vid}|{gene}"] = dict(info)
+                    self._dirty = True
         return results
+
+
+def _vep_not_checked() -> dict[str, Any]:
+    """The VEP entry for a variant that got no usable answer. Callers read "api_error" as not assessed."""
+    return {"impact": "", "consequence": "", "hgvsc": "", "hgvsp": "", "vep_status": "api_error"}
+
+
+def _json_object(resp: Any) -> dict[str, Any]:
+    payload = resp.json()
+    if not isinstance(payload, dict):
+        raise ValueError("reply is not a JSON object")
+    return payload
+
+
+def _parse_gnomad_variant_reply(resp: Any) -> dict[str, Any]:
+    """Return {"variant": <dict or None>} for a real gnomAD answer; raise for anything else.
+
+    Real answers: a `data` object that has a `variant` key (null when gnomAD holds no such variant), or the
+    errors-only reply whose every message is exactly "Variant not found". A maintenance page, an unrelated
+    error, or an error text that merely contains "not found" is not an answer.
+    """
+    payload = _json_object(resp)
+    data = payload.get("data")
+    variant = data.get("variant") if isinstance(data, dict) else None
+    errors = payload.get("errors")
+    if errors:
+        if variant:
+            return {"variant": variant}
+        messages = [str(e.get("message", "")).strip().lower() if isinstance(e, dict) else "" for e in errors]
+        if messages and all(m == GNOMAD_NOT_FOUND_MESSAGE for m in messages):
+            return {"variant": None}
+        raise ValueError("gnomAD returned an error that is not 'Variant not found'")
+    if isinstance(data, dict) and "variant" in data:
+        return {"variant": variant}
+    raise ValueError("gnomAD reply has no data.variant")
+
+
+def _parse_gnomad_gene_reply(resp: Any) -> dict[str, Any]:
+    data = _json_object(resp).get("data")
+    if not isinstance(data, dict) or "gene" not in data:
+        raise ValueError("gnomAD gene reply has no data.gene")
+    return {"gene": data["gene"]}
+
+
+def _parse_ensembl_lookup_reply(resp: Any) -> dict[str, Any]:
+    j = _json_object(resp)
+    if not j.get("id"):
+        raise ValueError("Ensembl lookup reply has no id")
+    return j
+
+
+def _parse_vep_reply(resp: Any) -> list[dict[str, Any]]:
+    items = resp.json()
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise ValueError("VEP reply is not a list of objects")
+    return items
 
 
 def format_af(af: float | None, status: str | None = None) -> str:
