@@ -121,7 +121,8 @@ def _vids(rows: list[dict[str, Any]]) -> list[str]:
 def test_vendored_hi_scores_cover_only_acmg_genes_and_carry_a_retrieval_date() -> None:
     assert set(lof_mechanism.CLINGEN_HI_SCORES) <= ACMG_SF_GENES
     assert set(lof_mechanism.CLINGEN_HI_SCORES.values()) <= {"0", "1", "2", "3", "30", "40"}
-    assert lof_mechanism.LOF_MECHANISM_GENES == {g for g, s in lof_mechanism.CLINGEN_HI_SCORES.items() if s == "3"}
+    assert lof_mechanism.LOF_MECHANISM_GENES == {
+        g for g, s in lof_mechanism.CLINGEN_HI_SCORES.items() if s == "3"} - set(lof_mechanism.LOF_MECHANISM_EXCEPTIONS)
     for date in (lof_mechanism.CLINGEN_HI_RETRIEVED, lof_mechanism.TTN_PSI_RETRIEVED):
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", date)
 
@@ -138,6 +139,14 @@ def test_vendored_ttn_exons_are_ordered_disjoint_and_above_the_psi_cut() -> None
 
 def test_reason_none_for_a_haploinsufficient_gene() -> None:
     assert lof_mechanism.lof_mechanism_reason("BRCA1", 3050) is None
+
+
+def test_apob_goes_to_the_appendix_with_its_reason() -> None:
+    # ClinGen scores APOB HI 3, but for low cholesterol; ACMG lists it for high cholesterol (owner decision, 12 Dec)
+    assert lof_mechanism.CLINGEN_HI_SCORES["APOB"] == "3"
+    assert "APOB" not in lof_mechanism.LOF_MECHANISM_GENES
+    reason = lof_mechanism.lof_mechanism_reason("APOB", 5050)
+    assert reason is not None and "hypobetalipoproteinemia" in reason
 
 
 def test_reason_names_the_hi_score_or_its_absence() -> None:

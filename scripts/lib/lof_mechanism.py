@@ -34,8 +34,19 @@ CLINGEN_HI_SCORES: dict[str, str] = {
     "TTN": "2", "TTR": "0", "VHL": "3", "WT1": "3",
 }
 
-# Genes where loss of function is the known disease mechanism: ClinGen HI score 3
-LOF_MECHANISM_GENES: frozenset[str] = frozenset(g for g, s in CLINGEN_HI_SCORES.items() if s == "3")
+# ClinGen HI-3 genes whose score is for a different disease from the one ACMG SF lists them for, so a loss-of-function
+# variant is not an ACMG finding there: gene -> the appendix's reason (owner decision, 12 Dec 2026)
+LOF_MECHANISM_EXCEPTIONS: dict[str, str] = {
+    "APOB": (
+        "APOB: loss of function lowers LDL cholesterol (hypobetalipoproteinemia); ACMG SF lists APOB for familial "
+        "hypercholesterolaemia, which is not caused by loss of function"
+    ),
+}
+
+# Genes where loss of function is the known disease mechanism: ClinGen HI score 3, less LOF_MECHANISM_EXCEPTIONS
+LOF_MECHANISM_GENES: frozenset[str] = frozenset(
+    g for g, s in CLINGEN_HI_SCORES.items() if s == "3" and g not in LOF_MECHANISM_EXCEPTIONS
+)
 
 TTN_PSI_SOURCE = "cardiodb.org titin exon table (LRG_391 numbering; left-ventricle PSI, Roberts et al. 2015)"
 TTN_PSI_RETRIEVED = "2026-12-12"
@@ -125,6 +136,8 @@ def lof_mechanism_reason(gene: str, pos: int) -> str | None:
     the short reason it does not, for the report's appendix."""
     if gene == "TTN":
         return None if ttn_psi_exon(pos) is not None else f"TTN: not in an exon with PSI ≥ {TTN_PSI_MIN}%"
+    if gene in LOF_MECHANISM_EXCEPTIONS:
+        return LOF_MECHANISM_EXCEPTIONS[gene]
     if gene in LOF_MECHANISM_GENES:
         return None
     score = CLINGEN_HI_SCORES.get(gene)
