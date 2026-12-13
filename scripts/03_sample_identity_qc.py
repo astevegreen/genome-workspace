@@ -98,6 +98,8 @@ def main() -> None:
     rep_dir.mkdir(parents=True, exist_ok=True)
     qc_dir.mkdir(parents=True, exist_ok=True)
     previous = load_identity_qc(rep_dir) or {}
+    if previous.get("unreadable"):
+        previous = {}  # the synthetic FAIL for an unreadable file is not a previous result to carry values from
     bcftools = shutil.which("bcftools") or "bcftools"
 
     print(f"[{label}] Step 3: genetic sex from the VCF's chrX calls...")

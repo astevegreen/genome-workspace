@@ -263,25 +263,30 @@ def alignment_fingerprint(bam_path: Path) -> dict[str, Any]:
             "size": st.st_size, "mtime": int(st.st_mtime)}
 
 
+UNREADABLE_QC_SUMMARY = "the identity QC file could not be read; BAM-derived results are withheld."
+
+
 def load_identity_qc(rep_dir: Path) -> dict[str, Any] | None:
-    """The identity QC result, or None when the file is missing or unreadable (bam_results_usable tells them apart)."""
+    """The identity QC result; None only when the file is missing ("not run"). A file that exists but cannot be
+    read, parsed or is not a JSON object comes back as a synthetic FAIL record (unreadable=True), so every
+    report header says FAIL, as bam_results_usable already treats it."""
     p = Path(rep_dir) / QC_JSON
     if not p.exists():
         return None
     try:
         qc = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
-    return qc if isinstance(qc, dict) else None
+        qc = None
+    if isinstance(qc, dict):
+        return qc
+    return {"status": "FAIL", "summary": UNREADABLE_QC_SUMMARY, "unreadable": True}
 
 
 def bam_results_usable(rep_dir: Path) -> bool:
-    """False when the identity QC failed or its file is unreadable: BAM-derived results must not reach the reports."""
+    """False when the identity QC failed or its file is unreadable: BAM-derived results must not reach the reports.
+    No file at all means results from before this check existed, which stay usable."""
     qc = load_identity_qc(rep_dir)
-    if qc is None:
-        # No file: results from before this check existed. A file that can't be read counts as FAIL.
-        return not (Path(rep_dir) / QC_JSON).exists()
-    return qc.get("status") != "FAIL"
+    return qc is None or qc.get("status") != "FAIL"
 
 
 def bam_target_changed(rep_dir: Path) -> bool:
