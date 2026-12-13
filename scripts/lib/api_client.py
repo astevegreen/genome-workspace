@@ -45,6 +45,18 @@ query VariantInfo($variantId: String!, $datasetId: DatasetId!) {
 }
 """
 
+# Popmax counts only gnomAD's non-bottlenecked top-level groups, as gnomAD's own grpmax does. It leaves out
+# ami, asj, fin, mid and remaining (oth in older releases): a founder frequency there must not read as the
+# variant's highest group frequency. An allowlist also drops the XX/XY strata, sex-split groups such as afr_XX,
+# sub-groups such as nfe_swe, and any group ID gnomAD adds later.
+GNOMAD_POPMAX_GROUPS = frozenset({"afr", "amr", "eas", "nfe", "sas"})
+
+# Each cached "ok" gnomAD variant entry carries this schema under _SCHEMA_KEY. The cache keeps the computed popmax,
+# not the per-group counts, so an entry without the current schema is queried again rather than reused.
+# 2: popmax over GNOMAD_POPMAX_GROUPS (F-18); entries written before it have no key.
+GNOMAD_VARIANT_CACHE_SCHEMA = 2
+_SCHEMA_KEY = "cache_schema"
+
 GNOMAD_GENE_QUERY = """
 query GeneConstraint($geneSymbol: String!, $referenceGenome: ReferenceGenomeId!) {
   gene(gene_symbol: $geneSymbol, reference_genome: $referenceGenome) {
@@ -136,7 +148,7 @@ class CachedAnnotationClient:
         self._dirty = False
 
     def query_gnomad_variant(self, variant_id: str) -> dict[str, Any]:
-        """Fetch gnomAD v4 AF, popmax, and homozygote count with explicit status."""
+        """Fetch gnomAD v4 AF, popmax (over GNOMAD_POPMAX_GROUPS), and homozygote count with explicit status."""
         if variant_id.startswith("MT-"):
             return {
                 "gnomad_af": None,
@@ -147,9 +159,23 @@ class CachedAnnotationClient:
                 "gnomad_status": "not_applicable",
             }
         cached = self._cache["gnomad_variants"].get(variant_id)
-        if cached and cached.get("gnomad_status") in ("ok", "absent"):
-            return dict(cached)
+        if cached and (
+            cached.get("gnomad_status") == "absent"  # no popmax in it, so any schema will do
+            or (cached.get("gnomad_status") == "ok" and cached.get(_SCHEMA_KEY) == GNOMAD_VARIANT_CACHE_SCHEMA)
+        ):
+            return {k: v for k, v in cached.items() if k != _SCHEMA_KEY}
 
+        out = self._fetch_gnomad_variant(variant_id)
+        if out["gnomad_status"] == "api_error" and cached and cached.get("gnomad_status") == "ok":
+            # An older-schema entry still holds a good AF and homozygote count; only its popmax used other groups.
+            # Offline, keep those rather than turn a cached answer into an API error, and leave popmax unknown.
+            stale = {k: v for k, v in cached.items() if k != _SCHEMA_KEY}
+            stale.update(gnomad_popmax_af=None, gnomad_popmax_pop="")
+            return stale
+        return out
+
+    def _fetch_gnomad_variant(self, variant_id: str) -> dict[str, Any]:
+        """Query gnomAD for one variant and cache an "ok" or "absent" answer; "api_error" is not cached."""
         out: dict[str, Any] = {
             "gnomad_af": None,
             "gnomad_popmax_af": None,
@@ -223,7 +249,7 @@ class CachedAnnotationClient:
                     continue
                 for p in block.get("populations") or []:
                     pid = p.get("id") or ""
-                    if not pid or pid in ("XX", "XY") or "_" in pid:
+                    if pid not in GNOMAD_POPMAX_GROUPS:
                         continue
                     pop_ac[pid] = pop_ac.get(pid, 0) + (p.get("ac") or 0)
                     pop_an[pid] = pop_an.get(pid, 0) + (p.get("an") or 0)
@@ -239,7 +265,7 @@ class CachedAnnotationClient:
                 out["gnomad_popmax_af"] = round(best_af, 6)
                 out["gnomad_popmax_pop"] = best_pop
 
-            self._cache["gnomad_variants"][variant_id] = dict(out)
+            self._cache["gnomad_variants"][variant_id] = {**out, _SCHEMA_KEY: GNOMAD_VARIANT_CACHE_SCHEMA}
             self._dirty = True
         except Exception:
             pass
