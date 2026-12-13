@@ -58,7 +58,7 @@ from lib.pgx import (
     interpret_pgx_profile,
     render_pgx_medication_card,
 )
-from lib.report_md import md_cell
+from lib.report_md import condition_cell, md_cell, qc_triplet
 from lib.identity import IDENTITY_FAILED_PREFIX as IDENTITY_FAILED_PREFIX  # re-exported for the tests
 from lib.versions import report_heading
 
@@ -444,10 +444,24 @@ def summarize_risk_and_drug(risk_tsv: Path) -> tuple[pd.DataFrame, pd.DataFrame]
     drug_df = drug_df.sort_values(["clinvar_stars_num", "gene"], ascending=[False, True])
     risk_df = df[
         ~df["clnsig"].str.contains("drug_response", case=False, na=False)
-        & df["clnsig"].str.contains("risk_factor|protective", case=False, na=False)
+        # Step 4 routes `association` here too (classify_clnsig), so it is shown, not only counted (S0308-9)
+        & df["clnsig"].str.contains("risk_factor|protective|association", case=False, na=False)
     ].copy()
     risk_df = risk_df.sort_values(["clinvar_stars_num", "gene"], ascending=[False, True])
     return drug_df, risk_df
+
+
+# Rows shown in the drug-response and risk-factor tables; the rest stay in snp_indel_risk_or_drug.tsv
+RISK_TABLE_MAX_ROWS = 30
+
+
+def table_rows_note(shown: int, total: int, tsv_name: str, empty_text: str = "_None._") -> list[str]:
+    """The line under a capped table (REP-23): why it is empty, or how many rows were cut and where the rest are."""
+    if total == 0:
+        return [empty_text]
+    if shown < total:
+        return ["", f"_Showing the first {shown} of {total}; the full list is in `{tsv_name}`._"]
+    return []
 
 
 def _render_marker_table(rows: list[dict[str, Any]]) -> list[str]:
@@ -591,9 +605,14 @@ def main() -> None:
         f"- **ACMG SF {ACMG_SF_VERSION} ({len(ACMG_SF_GENES)} genes):** median **{acmg_cov['pct_ge_10x'].median():.2f}%** of CDS bases at ≥10x (`FILTER == PASS`, conservative `MinDP`); **{int((acmg_cov['pct_ge_10x'] >= 98.0).sum())}/{len(ACMG_SF_GENES)}** genes have ≥98% CDS at ≥10x.",
         f"- **Genes with <95% CDS at ≥10x (`PASS`)** (confirms where short-read WGS has reduced sensitivity / blind spots):",
         "",
-        "| Gene | Panel | Chrom | CDS Exons | CDS bp | ≥10x (`PASS`) % | ≥1x % | 0x / No-Call % |",
-        "|---|---|---|---:|---:|---:|---:|---:|",
     ])
+    if low_cov.empty:
+        md.append(f"_None: every audited gene has ≥{REDUCED_SENSITIVITY_PCT:g}% of its CDS at ≥10x (`PASS`)._")
+    else:
+        md.extend([
+            "| Gene | Panel | Chrom | CDS Exons | CDS bp | ≥10x (`PASS`) % | ≥1x % | 0x / No-Call % |",
+            "|---|---|---|---:|---:|---:|---:|---:|",
+        ])
     for _, r in low_cov.iterrows():
         md.append(
             f"| **{r['gene']}** | {r['panel']} | {r['chrom']} | {r['n_cds_exons']} | "
@@ -602,7 +621,7 @@ def main() -> None:
 
     md.extend([
         "",
-        f"_Full {len(cov_df)}-gene table saved in `results/reports/{args.sample}/gvcf_coding_coverage_audit.tsv`._",
+        f"_Full {len(cov_df)}-gene table in `gvcf_coding_coverage_audit.tsv`, in this sample's report folder._",
         "",
         "## 3. Targeted Canonical Clinical, Pharmacogenomic & Trait Markers",
         f"- **Derived *APOE* Diplotype:** **`{apoe_diplotype}`**",
@@ -617,33 +636,46 @@ def main() -> None:
         *_render_marker_table([r for r in marker_rows if r["category"] == "common_trait"]),
         "",
         f"## 4. ClinVar Drug-Response Hits (`{len(drug_df)}` total in `snp_indel_risk_or_drug.tsv`)",
-        "| Gene | rsID | GT | QC (DP/GQ/AB) | ClinVar Stars | Drug / Trait |",
-        "|---|---|---|---|---:|---|",
     ])
-    for _, r in drug_df.head(30).iterrows():
-        cond = str(r.get("clndn", "")).replace("|", "; ").replace("_", " ")
-        if len(cond) > 90:
-            cond = cond[:87] + "..."
+    drug_shown = drug_df.head(RISK_TABLE_MAX_ROWS)
+    if not drug_shown.empty:
+        md.extend([
+            "| Gene | rsID | GT | QC (DP/GQ/AB) | ClinVar Stars | Drug / Trait |",
+            "|---|---|---|---|---:|---|",
+        ])
+    for _, r in drug_shown.iterrows():
+        cond = condition_cell(r.get("clndn", ""), limit=90)
         md.append(
             f"| **{r.get('gene') or '.'}** | {r.get('rsid') or '.'} | `{r.get('gt') or '.'}` | "
-            f"{r.get('qc_tier')} ({r.get('dp')}/{r.get('gq')}/{r.get('ab')}) | {r['clinvar_stars_num']}★ | {md_cell(cond)} |"
+            f"{r.get('qc_tier')} ({qc_triplet(r)}) | {r['clinvar_stars_num']}★ | {md_cell(cond)} |"
         )
 
+    md.extend(table_rows_note(len(drug_shown), len(drug_df), "snp_indel_risk_or_drug.tsv"))
+
+    risk_rated = risk_df[risk_df["clinvar_stars_num"] >= 1] if not risk_df.empty else risk_df
+    risk_shown = risk_rated.head(RISK_TABLE_MAX_ROWS)
     md.extend([
         "",
         f"## 5. ClinVar Risk-Factor / Protective Hits (`{len(risk_df)}` total; showing ≥1★)",
-        "| Gene | rsID | GT | ClinVar Sig | Stars | Condition / Trait |",
-        "|---|---|---|---|---:|---|",
+        "_Includes ClinVar `association` records._",
+        "",
     ])
-    if not risk_df.empty:
-        for _, r in risk_df[risk_df["clinvar_stars_num"] >= 1].head(30).iterrows():
-            cond = str(r.get("clndn", "")).replace("|", "; ").replace("_", " ")
-            if len(cond) > 90:
-                cond = cond[:87] + "..."
-            md.append(
-                f"| **{r.get('gene') or '.'}** | {r.get('rsid') or '.'} | `{r.get('gt') or '.'}` | "
-                f"{md_cell(r.get('clnsig', ''))} | {r['clinvar_stars_num']}★ | {md_cell(cond)} |"
-            )
+    if not risk_shown.empty:
+        md.extend([
+            "| Gene | rsID | GT | ClinVar Sig | Stars | Condition / Trait |",
+            "|---|---|---|---|---:|---|",
+        ])
+    for _, r in risk_shown.iterrows():
+        cond = condition_cell(r.get("clndn", ""), limit=90)
+        md.append(
+            f"| **{r.get('gene') or '.'}** | {r.get('rsid') or '.'} | `{r.get('gt') or '.'}` | "
+            f"{md_cell(r.get('clnsig', ''))} | {r['clinvar_stars_num']}★ | {md_cell(cond)} |"
+        )
+    unrated = len(risk_df) - len(risk_rated)
+    if risk_rated.empty and unrated:
+        md.append(f"_None with ≥1★; the {unrated} with 0★ are in `snp_indel_risk_or_drug.tsv`._")
+    else:
+        md.extend(table_rows_note(len(risk_shown), len(risk_rated), "snp_indel_risk_or_drug.tsv"))
 
     out_md = reports_dir / "deep_dive_report.md"
     out_md.write_text("\n".join(md), encoding="utf-8")
