@@ -182,19 +182,18 @@ def _run_step13(root: Path, monkeypatch, argv: list[str], variants: dict) -> Non
     step13.main()
 
 
-def test_step13_forced_rerun_keeps_the_replaced_snapshot(tmp_path, monkeypatch, capsys):
+def test_step13_same_day_reruns_rebuild_and_keep_each_replaced_snapshot(tmp_path, monkeypatch, capsys):
     snaps = tmp_path / "data/snapshots/sample_a"
     _run_step13(tmp_path, monkeypatch, [], {"1-1000-A-G": _var()})
     assert not list(snaps.glob("*.prev*"))
-    _run_step13(tmp_path, monkeypatch, [], {"1-2000-C-T": _var()})  # reused, not replaced: no copy needed
-    assert not list(snaps.glob("*.prev*"))
-    _run_step13(tmp_path, monkeypatch, ["--force"], {"1-2000-C-T": _var()})
+    _run_step13(tmp_path, monkeypatch, [], {"1-2000-C-T": _var()})  # a plain re-run rebuilds
     assert "the earlier one is kept as 2026-11-25.json.prev" in capsys.readouterr().out
     assert list(load_snapshot(snaps / "2026-11-25.json.prev")["variants"]) == ["1-1000-A-G"]
     assert list(load_snapshot(snaps / "2026-11-25.json")["variants"]) == ["1-2000-C-T"]
-    _run_step13(tmp_path, monkeypatch, ["--force"], {"1-3000-G-A": _var()})
+    _run_step13(tmp_path, monkeypatch, ["--force"], {"1-3000-G-A": _var()})  # --force still accepted
     assert list(load_snapshot(snaps / "2026-11-25.json.prev")["variants"]) == ["1-1000-A-G"]
     assert list(load_snapshot(snaps / "2026-11-25.json.prev.2")["variants"]) == ["1-2000-C-T"]
+    assert list(load_snapshot(snaps / "2026-11-25.json")["variants"]) == ["1-3000-G-A"]
 
 
 def test_step13_rebuilding_a_failed_snapshot_keeps_it(tmp_path, monkeypatch):
