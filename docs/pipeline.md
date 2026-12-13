@@ -35,6 +35,14 @@ say so.
 
 ## 2. Running Individual Steps
 
+First-time setup of the Python environment (WSL2 Ubuntu; CI runs `uv sync --frozen --python 3.12`; `.python-version` pins 3.12):
+
+```bash
+# From the repo root in WSL2 Ubuntu (needs `uv`): create the environment from the lock file
+UV_PROJECT_ENVIRONMENT=.venv-wsl uv sync --frozen --python 3.12
+.venv-wsl/bin/python -m pytest tests/ -q   # check it works
+```
+
 ```bash
 # Refresh references only
 bash scripts/setup_references.sh --refresh
