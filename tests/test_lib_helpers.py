@@ -196,7 +196,8 @@ def test_alignment_fingerprint(tmp_path: Path) -> None:
 def test_load_identity_qc_and_identity_line(tmp_path: Path) -> None:
     assert load_identity_qc(tmp_path) is None
     (tmp_path / "sample_identity_qc.json").write_text("{not json", encoding="utf-8")
-    assert load_identity_qc(tmp_path) is None
+    unreadable = load_identity_qc(tmp_path)
+    assert unreadable is not None and unreadable["status"] == "FAIL" and unreadable["unreadable"] is True
     qc = {"status": "PASS", "summary": "synthetic summary"}
     (tmp_path / "sample_identity_qc.json").write_text(json.dumps(qc), encoding="utf-8")
     assert load_identity_qc(tmp_path) == qc
