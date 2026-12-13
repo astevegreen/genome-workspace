@@ -3,8 +3,10 @@
 Step 13: annual snapshot and "what changed since the last run" report.
   1. Looks up every carried variant in the full normalized ClinVar and keeps those classed P, LP, P/LP,
      conflicting or VUS (with VariationID, review status, stars, condition, genotype and call QC).
-  2. Adds Step 5's LoF candidates, the Step 7 medication card, Step 10 HLA associations and Step 11 PharmCAT calls,
-     and writes data/snapshots/<label>/<run_date>.json (gitignored; one per run date, --force to overwrite).
+  2. Adds Step 5's LoF candidates, the Step 7 medication card, Step 10 HLA associations, repeat, SMN and SV results
+     and Step 11 PharmCAT calls, and writes data/snapshots/<label>/<run_date>.json (gitignored; one per run date).
+     A same-day re-run reuses that file; --force (or a failed or unreadable one) rebuilds it, and the file it
+     replaces is kept as <run_date>.json.prev (then .prev.2, .prev.3, ...): nothing is deleted.
   3. Diffs it against the latest earlier snapshot and writes results/reports/<label>/changes_since_last_run.{md,tsv}.
 Run by run_annual_checkup.sh after every sample. To compare two snapshot files directly:
   13_annual_snapshot.py --sample <label> --old A.json --new B.json [--out-dir DIR]
@@ -29,13 +31,14 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from lib.genomics import get_reference_metadata, parse_info_str
-from lib.identity import bam_results_usable, load_identity_qc
+from lib.identity import bam_results_usable, load_bam_results, load_identity_qc
 from lib.versions import collect_versions
 from lib.snapshot import (
     build_snapshot,
     clinvar_class,
     diff_snapshots,
     is_tracked,
+    keep_previous_copy,
     load_previous_snapshot,
     load_snapshot,
     snapshot_failed,
@@ -176,7 +179,8 @@ def write_report(label: str, out_dir: Path, old: dict | None, new: dict, rows: l
 def main() -> None:
     parser = argparse.ArgumentParser(description="Annual snapshot and 'what changed since last run' report")
     parser.add_argument("--sample", required=True, help="Sample label from config/samples.tsv")
-    parser.add_argument("--force", action="store_true", help="Overwrite today's snapshot if it exists")
+    parser.add_argument("--force", action="store_true",
+                        help="Rebuild today's snapshot if it exists (the old one is kept as <date>.json.prev)")
     parser.add_argument("--old", type=Path, help="Diff only: earlier snapshot JSON")
     parser.add_argument("--new", type=Path, help="Diff only: later snapshot JSON")
     parser.add_argument("--out-dir", type=Path, help="Diff only: where to write the report (default: the sample's reports)")
@@ -255,7 +259,11 @@ def main() -> None:
             # Step 10 (BAM) results: kept out after an identity failure, as in Steps 7, 8 and 11
             hla_rows=read_tsv(rep_dir / "hla_disease_associations.tsv") if bam_usable else [],
             pharmcat_rows=read_tsv(rep_dir / "pharmcat_crosscheck.tsv"),
+            # Step 10's repeat, SMN and SV results; None (not assessed) after an identity failure or with no Step 10
+            step10=load_bam_results(rep_dir),
         )
+        if (kept := keep_previous_copy(snap_path)) is not None:
+            print(f"[{label}] Replacing today's snapshot; the earlier one is kept as {kept.name}")
         write_snapshot(snap_path, new)
         print(f"[{label}] Snapshot written: {snap_path} ({len(variants)} tracked variants)")
 
