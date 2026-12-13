@@ -305,6 +305,12 @@ def restratify_comphet(buckets: dict[str, list[dict[str, Any]]]) -> list[str]:
     return sorted(demoted)
 
 
+def carrier_note_lines(rows: list[dict[str, Any]]) -> list[str]:
+    """D-4 (F-03): one `- **GENE**: note` line per carrier row with a note, by Step 4's rule, then a blank line."""
+    lines = [f"- **{r['gene']}**: {note}" for r in rows if (note := _step4.carrier_note(r))]
+    return [*lines, ""] if lines else []
+
+
 def render_variant_table(rows: list[dict[str, Any]], include_filter_reason: bool = False) -> str:
     if not rows:
         return "_None identified._\n"
@@ -564,9 +570,11 @@ def main() -> None:
         "",
         render_variant_table(clean_hom_hemi),
         "## 4. Autosomal Recessive / X-Linked Carrier Candidates (Heterozygous `0/1`)",
-        "_Single heterozygous P/LP variants in curated Autosomal Recessive (AR) or X-linked (XL) genes._",
+        "_Single heterozygous P/LP variants in curated Autosomal Recessive (AR) or X-linked (XL) genes, plus single "
+        "variants in genes GenCC lists with both dominant and recessive forms (AD/AR)._",
         "",
         render_variant_table(clean_carrier),
+        *carrier_note_lines(clean_carrier),
         *[
             f"- Possible carrier: one rare high-impact variant in **{r['gene']}** (ACMG reports this gene only when "
             f"two variants are found): `{r['chrom']}:{r['pos']} {r['ref']}>{r['alt']}` `{r['gt']}`, "

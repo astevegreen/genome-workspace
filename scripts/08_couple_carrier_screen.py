@@ -1468,6 +1468,10 @@ def main() -> None:
                 f"{h['qc_tier']} ({h['dp']}/{h['gq']}/{h['ab']}) | {md_cell(h['clnsig'])} ({h['clinvar_stars']}★) | "
                 f"{format_af(h.get('gnomad_af'), h.get('gnomad_status'))} | {md_cell(str(h.get('clndn','')).replace('|','; ').replace('_',' ')[:75])} |"
             )
+        # D-4: a single het in an AD/AR gene on chrX carries its note here, as section 3 does for autosomal genes
+        if noted_x := [(h, n) for h in maternal_x_snv if (n := _step4.carrier_note(h))]:
+            md.append("")
+            md.extend(f"- **{h['gene']}** ({title_label(fem_lbl)}): {n}" for h, n in noted_x)
     else:
         md.append("_None identified._")
 
