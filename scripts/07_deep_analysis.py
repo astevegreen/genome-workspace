@@ -73,6 +73,10 @@ REDUCED_SENSITIVITY_PCT = 95.0
 DIPLOID_MIN_PASS_DP = 10
 # A male's chrX outside the pseudoautosomal regions has one copy, so it reads at about half the diploid depth
 HEMIZYGOUS_MIN_PASS_DP = DIPLOID_MIN_PASS_DP // 2
+# Printed under every APOE diplotype, here and in Step 8's couple summary (owner decision D-10)
+APOE_CONTEXT = (
+    "APOE modifies risk for cholesterol levels and late-onset Alzheimer's disease; it does not diagnose either."
+)
 
 
 def coverage_min_pass_dp(chrom: str, exons: list[tuple[int, int]], sex: str) -> int:
@@ -640,6 +644,7 @@ def main() -> None:
         "",
         "## 3. Targeted Canonical Clinical, Pharmacogenomic & Trait Markers",
         f"- **Derived *APOE* Diplotype:** **`{apoe_diplotype}`**",
+        f"- _{APOE_CONTEXT}_",
         "",
         "### 3a. Clinical Risk & Core Carrier Markers",
         *_render_marker_table([r for r in marker_rows if r["category"] == "clinical"]),

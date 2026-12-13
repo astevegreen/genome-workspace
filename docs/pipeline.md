@@ -11,6 +11,8 @@ Once a year (or whenever you want to re-screen against newly curated clinical va
 bash scripts/run_annual_checkup.sh --refresh-refs
 ```
 
+Add `--include-apoe` to also show both partners' *APOE* diplotypes in the couple plain summary; it is off by default (D-10).
+
 What this does automatically:
 1. **`scripts/setup_references.sh --refresh`** — Downloads fresh NCBI ClinVar GRCh38 (with MD5 verification) and GenCC Mode of Inheritance tables, re-normalizes ClinVar against the local GRCh38 FASTA, builds a compact clinical subset (`clinvar_clinical.norm.vcf.gz`) for fast C-level pre-filtering, and clears `api_cache.json` so gnomAD/Ensembl annotations refresh annually (reuses the static GRCh38 FASTA; builds the GENCODE CDS BED of the release named in `scripts/lib/constants.py`, now GENCODE 50 / Ensembl 116, if it is missing). A run without `--refresh` keeps the previous release's BED (GENCODE 46) when only that one is built; Steps 4, 5, 7 and 8 then use it, print a note, and their reports name the release used.
 2. **`scripts/run_sample.sh <label>`** — For every sample in `config/samples.tsv`:

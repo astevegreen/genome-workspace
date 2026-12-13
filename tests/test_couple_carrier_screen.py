@@ -295,13 +295,14 @@ def _summary(**overrides: Any) -> str:
 
 
 def test_plain_summary_reassuring_path_without_bam() -> None:
-    md = _summary()
+    md = _summary(include_apoe=True)
     assert md.startswith("# Genetic Carrier Screening & Genome Comparison Summary (sampleA & sampleB)")
     # No BAM results: Fragile X and SMA were not assessed, so no overall statement is made
     assert step8.NOT_ASSESSED_HEADLINE in md and "very reassuring" not in md
     assert "### sampleA's Carrier / Strong Conflicting Variants (Checked in sampleB)\n_None identified._" in md
     assert "- **sampleA:** `ε3/ε4`" in md
     assert "- **sampleB:** `ε3/ε3 (most common / neutral reference)`" in md
+    assert f"- _{step8._step7.APOE_CONTEXT}_" in md
     # 3B comes from the medication cards (F-04), never from the raw marker genotypes
     assert "pgx-variant-row" not in md and "pgx-ref-row" not in md and "always-shown-toxicity-gene" not in md
     assert "_No medication card was found for either partner" in md
@@ -459,7 +460,7 @@ def test_main_fresh_run_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(step8, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(step8, "REFERENCE_DIR", tmp_path / "data" / "reference")
     monkeypatch.setattr(step8, "CachedAnnotationClient", lambda *a, **k: api)
-    monkeypatch.setattr(sys, "argv", ["08", "--male", "sampleA", "--female", "sampleB"])
+    monkeypatch.setattr(sys, "argv", ["08", "--male", "sampleA", "--female", "sampleB", "--include-apoe"])
     step8.main()
     assert api.saved
 
@@ -501,6 +502,7 @@ def test_main_fresh_run_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     plain = (out / "plain_language_summary.md").read_text(encoding="utf-8")
     assert "- **sampleA:** `ε3/ε4`" in plain
+    assert f"- _{step8._step7.APOE_CONTEXT}_" in plain
     assert "**Review:** 1 rare coding, 0 exonic SV(s)" in plain
 
 
