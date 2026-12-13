@@ -107,3 +107,58 @@ def test_saved_result_without_secondary_reads_as_before():
 
 def test_secondary_already_called_is_not_secondary_only():
     assert hla_secondary(_hla(["HLA-B*27:05", "HLA-B*44:02"], ["HLA-B*27:05"]), "HLA-B") == set()
+
+
+# --- CPIC risk alleles (medication card and Step 10 section 6) ---
+
+from lib.pgx import interpret_hla_typing, render_pgx_medication_card  # noqa: E402
+
+
+def _ab(a_calls: list[str], b_calls: list[str], b_secondary: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "status": "OK",
+        "genotypes": {"HLA-A": a_calls, "HLA-B": b_calls},
+        "qualities": {},
+        "dropped": {},
+        "secondary": {"HLA-B": b_secondary or []},
+    }
+
+
+def _cpic(hla: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {e["gene"]: e for e in interpret_hla_typing(hla)}
+
+
+def test_cpic_secondary_only_reads_possible(step10, tmp_path):
+    tsv = tmp_path / "cpic_genotype.tsv"
+    tsv.write_text(
+        "HLA-A\t2\tHLA-A*01:01\t80.0\t60\tHLA-A*02:01\t70.0\t60\t\n"
+        "HLA-B\t2\tHLA-B*07:02\t60.0\t40\tHLA-B*44:02\t55.0\t38\tHLA-B*57:01;18.5;8|HLA-B*07:10;9.0;4\n",
+        encoding="utf-8",
+    )
+    entries = _cpic(step10.t1k_result(tsv))
+    b = entries["HLA-B"]
+    assert b["phenotype"] == "B*57:01: possible (T1K secondary call; confirm clinically)"
+    assert b["tier"] == "INCOMPLETE"
+    assert b["drugs"] == "Abacavir"
+    assert b["guidance"].startswith("Do not use abacavir")
+    assert entries["HLA-A"]["phenotype"] == "Negative for A*31:01"
+
+
+def test_cpic_primary_keeps_todays_result():
+    with_secondary = _cpic(_ab(["HLA-A*01:01"], ["HLA-B*57:01", "HLA-B*44:02"], ["HLA-B*58:01"]))
+    without = _cpic(_ab(["HLA-A*01:01"], ["HLA-B*57:01", "HLA-B*44:02"]))
+    assert with_secondary == without
+    assert without["HLA-B"]["phenotype"] == "Positive for B*57:01"
+
+
+def test_cpic_absent_from_both_keeps_negative():
+    b = _cpic(_ab(["HLA-A*01:01"], ["HLA-B*07:02", "HLA-B*44:02"], ["HLA-B*07:10"]))["HLA-B"]
+    assert (b["tier"], b["phenotype"]) == ("NORMAL", "Negative for B*57:01, B*58:01, B*15:02")
+
+
+def test_cpic_secondary_only_on_card_and_step10_section6(step10, tmp_path):
+    hla = _ab(["HLA-A*01:01", "HLA-A*02:01"], ["HLA-B*07:02", "HLA-B*44:02"], ["HLA-B*15:02"])
+    card = render_pgx_medication_card("sample_a", {}, interpret_hla_typing(hla))
+    assert "B*15:02: possible (T1K secondary call; confirm clinically)" in card
+    md = step10.render_bam_report("t", tmp_path / "t.bam", {}, {}, {}, [], [], {**hla, "rows": []})
+    assert "- **[INCOMPLETE] `HLA-B` — B*15:02: possible (T1K secondary call; confirm clinically):**" in md

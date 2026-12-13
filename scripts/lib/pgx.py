@@ -8,7 +8,7 @@ from typing import Any
 
 from .cyp2d6_cpic import CYP2D6_ALLELE_AV, CYP2D6_AV_LABEL
 from .genomics import normalize_gt_unphased
-from .hla_traits import HLA_LOW_QUALITY, gene_display, hla_dropped, hla_slots, low_quality_alleles
+from .hla_traits import SECONDARY_ONLY, HLA_LOW_QUALITY, gene_display, hla_dropped, hla_secondary, hla_slots, low_quality_alleles
 from .hla_traits import normalize_hla_allele as normalize_hla_allele  # re-exported for callers of lib.pgx
 from .identity import IDENTITY_FAILED_PREFIX as IDENTITY_FAILED_PREFIX  # re-exported
 from .identity import identity_line
@@ -255,6 +255,8 @@ def interpret_hla_typing(hla: dict[str, Any] | None) -> list[dict[str, Any]]:
         certain = sorted({c[0] for c, _ in slots if len(c) == 1 and c[0] in CPIC_HLA_RISK_ALLELES})
         possible = sorted({a for c, _ in slots if len(c) > 1 for a in c if a in CPIC_HLA_RISK_ALLELES} - set(certain))
         hits = certain + possible
+        # A risk allele T1K lists only among its secondary alleles (genotype.tsv column 9), not in its calls (D-13)
+        secondary = sorted(a for a in hla_secondary(hla, gene) if a in CPIC_HLA_RISK_ALLELES)
         if dropped and not hits:
             # The unknown second allele could be a risk allele
             entries.append({
@@ -275,6 +277,18 @@ def interpret_hla_typing(hla: dict[str, Any] | None) -> list[dict[str, Any]]:
                 "tier": "ACTIONABLE",
                 "drugs": "; ".join(CPIC_HLA_RISK_ALLELES[h][0] for h in hits),
                 "guidance": " ".join(CPIC_HLA_RISK_ALLELES[h][1] for h in hits)
+                + " Research-grade call: confirm with clinical HLA typing."
+                + low_note,
+                "source": "BAM_T1K",
+            })
+        elif secondary:
+            entries.append({
+                "gene": gene,
+                "diplotype": f"{dip} (BAM T1K)",
+                "phenotype": "; ".join(f"{h.removeprefix('HLA-')}: {SECONDARY_ONLY}" for h in secondary),
+                "tier": "INCOMPLETE",
+                "drugs": "; ".join(CPIC_HLA_RISK_ALLELES[h][0] for h in secondary),
+                "guidance": " ".join(CPIC_HLA_RISK_ALLELES[h][1] for h in secondary)
                 + " Research-grade call: confirm with clinical HLA typing."
                 + low_note,
                 "source": "BAM_T1K",
