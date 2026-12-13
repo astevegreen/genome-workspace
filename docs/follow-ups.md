@@ -366,11 +366,12 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
 23. [ ] **Owner decisions from the 12 Dec stretch round.** The recommendation leads each item.
     - *FGF14* pathogenic threshold. STRipy and D-21 use >=250 (built, F-19, PR #113); STRchive's current curation uses
       intermediate 180-319 and pathogenic >=320. Option 1: keep 250 (matches D-21). Option 2: switch to 320.
-      Recommend Option 1.
+      Recommend Option 1. **Decided 12 Dec: Option 1, kept as built.**
     - *APOB* in Step 5's loss-of-function list. ClinGen's haploinsufficiency score 3 for *APOB* reflects
       hypobetalipoproteinemia, while ACMG SF lists *APOB* for familial hypercholesterolaemia, which is not a
       loss-of-function mechanism. Option 1: move *APOB* to the Appendix with a reason. Option 2: keep it in 2b as built
-      (F-10, PR #114). Recommend Option 1.
+      (F-10, PR #114). Recommend Option 1. **Decided 12 Dec: Option 1, built** (`LOF_MECHANISM_EXCEPTIONS` in
+      `scripts/lib/lof_mechanism.py`).
     - popmax is display-only. Every frequency threshold reads the overall gnomAD AF; popmax appears only in Step 5's
       bracket (F-18, PR #112), so a founder-group frequency never marked a variant common. Option 1: no change.
       Option 2: add a popmax-based (grpmax) filtering threshold, which changes calls. Recommend Option 1.

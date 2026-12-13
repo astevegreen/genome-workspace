@@ -309,7 +309,8 @@ def render_lof_table(rows: list[dict[str, Any]], include_reason: bool = False) -
 
 LOF_MECHANISM_NOTE = (
     "_Listed only in genes where loss of function is the known disease mechanism (ClinGen haploinsufficiency "
-    f"score 3, retrieved {CLINGEN_HI_RETRIEVED}; in *TTN*, only exons highly expressed in the heart, "
+    f"score 3, retrieved {CLINGEN_HI_RETRIEVED}, except *APOB*, where loss of function lowers cholesterol; in *TTN*, "
+    "only exons highly expressed in the heart, "
     f"PSI ≥ {TTN_PSI_MIN}%), and in recessive genes with two variants. A single variant in a recessive gene is in "
     "section 4; the other variants are in the Appendix._"
 )
