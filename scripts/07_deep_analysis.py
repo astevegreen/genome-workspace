@@ -36,6 +36,7 @@ from lib.constants import (
     TARGETED_MARKERS,
 )
 from lib.genomics import (
+    CLINVAR_RISK_TERMS,
     compute_gene_gvcf_coverage,
     derive_apoe_diplotype,
     get_reference_metadata,
@@ -444,8 +445,9 @@ def summarize_risk_and_drug(risk_tsv: Path) -> tuple[pd.DataFrame, pd.DataFrame]
     drug_df = drug_df.sort_values(["clinvar_stars_num", "gene"], ascending=[False, True])
     risk_df = df[
         ~df["clnsig"].str.contains("drug_response", case=False, na=False)
-        # Step 4 routes `association` here too (classify_clnsig), so it is shown, not only counted (S0308-9)
-        & df["clnsig"].str.contains("risk_factor|protective|association", case=False, na=False)
+        # Same terms Step 4 routes here (classify_clnsig): `association` is shown, not only counted (S0308-9), and so
+        # are Established_risk_allele and Likely_risk_allele (D-17); Uncertain_risk_allele matches none of them
+        & df["clnsig"].str.contains("|".join(CLINVAR_RISK_TERMS), case=False, na=False, regex=True)
     ].copy()
     risk_df = risk_df.sort_values(["clinvar_stars_num", "gene"], ascending=[False, True])
     return drug_df, risk_df
