@@ -18,7 +18,7 @@ Standard short-read (150 bp paired-end) 30x Whole Genome Sequencing has high sen
 | **Repeat Expansions (HTT, DMPK, FXN, C9orf72, ATXN*)** | Huntington's, Myotonic Dystrophy, Friedreich Ataxia, ALS/FTD, SCAs | Expansions larger than read length are invisible in standard SNV/indel VCFs | Repeat-primed PCR or ExpansionHunter on BAM/CRAM |
 
 **What this pipeline already runs.** When a BAM/CRAM is present, Step 10 (`scripts/10_bam_blind_spots.py`) runs
-SMNCopyNumberCaller (*SMN1*/*SMN2*), ExpansionHunter (*FMR1* and the other repeat loci above; 31 loci are
+SMNCopyNumberCaller (*SMN1*/*SMN2*), ExpansionHunter (*FMR1*, *FGF14* (SCA27B, custom locus) and the other repeat loci above; 32 loci are
 classified), Cyrius (*CYP2D6*) and T1K (HLA), plus the *UGT1A1* TA-repeat counter, SV read checks and read-backed
 phasing. *HBA1*/*HBA2*, *CYP21A2*, *GBA1*, *PMS2*, *PKD1* and *CFTR* have no caller in the pipeline.
 

@@ -82,7 +82,7 @@ first `*.bam`, else the first `*.cram`:
 - `data/alignments/partner_b/<sample>.cram` + `.cram.crai`
 
 Having BAM/CRAM alignments locally will unlock:
-1. **Repeat Expansions (*FMR1* Fragile X, *HTT*, *C9orf72*, *DMPK*, *FXN*, the *ATXN* loci and others; Step 10 classifies 31 loci):** `ExpansionHunter`
+1. **Repeat Expansions (*FMR1* Fragile X, *HTT*, *C9orf72*, *DMPK*, *FXN*, the *ATXN* loci and others; Step 10 classifies 32 loci):** `ExpansionHunter`
 2. **Spinal Muscular Atrophy (*SMN1*/*SMN2* exon 7 & 2+0 carriers):** `SMNCopyNumberCaller`
 3. **Full *CYP2D6* Star-Allele & CNV/Hybrid Calling:** `Cyrius` (the pipeline does not run Aldy)
 4. **HLA Typing (*HLA-A*/*-B* CPIC hypersensitivity alleles `B*57:01`, `B*58:01`, `B*15:02`, `A*31:01`):** `T1K` (`--preset hla-wgs`), installed with its IPD-IMGT/HLA index by `bash scripts/setup_bam_tools.sh`. The same typing also gives celiac HLA-DQ2/DQ8 and HLA-B27 associations (Step 10 report, section 7).
