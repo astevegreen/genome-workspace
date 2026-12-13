@@ -19,6 +19,9 @@ from .constants import (
     AD_BS1_AF,
     BA1_COMMON_AF,
     CLINVAR_STARS,
+    GENCODE_FALLBACK_RELEASE,
+    GENCODE_RELEASE,
+    gencode_cds_bed_name,
 )
 
 
@@ -326,6 +329,31 @@ def reciprocal_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> fl
     return min(ov / len_a, ov / len_b)
 
 
+# Reference folders whose GENCODE fallback note was already printed, so a step prints it once
+_GENCODE_FALLBACK_NOTED: set[Path] = set()
+
+
+def resolve_gencode_cds(reference_dir: Path, *, quiet: bool = False) -> tuple[Path, str]:
+    """Return (CDS BED path, release label such as "v50") for the GENCODE CDS BED the steps should read.
+
+    The current release (GENCODE_RELEASE) is used when its BED exists. When it does not, but the previous release's
+    (GENCODE_FALLBACK_RELEASE) does, that one is used and one console note says so: setup_references.sh builds the
+    new BED only at a `--refresh`. With neither BED present, the current release's path is returned.
+    """
+    current = reference_dir / gencode_cds_bed_name(GENCODE_RELEASE)
+    fallback = reference_dir / gencode_cds_bed_name(GENCODE_FALLBACK_RELEASE)
+    if not current.exists() and fallback.exists():
+        if not quiet and reference_dir not in _GENCODE_FALLBACK_NOTED:
+            _GENCODE_FALLBACK_NOTED.add(reference_dir)
+            print(
+                f"[GENCODE] Note: the GENCODE v{GENCODE_RELEASE} CDS BED is not built yet, so this run uses "
+                f"GENCODE v{GENCODE_FALLBACK_RELEASE}; `bash scripts/setup_references.sh --refresh` builds "
+                f"v{GENCODE_RELEASE}."
+            )
+        return fallback, f"v{GENCODE_FALLBACK_RELEASE}"
+    return current, f"v{GENCODE_RELEASE}"
+
+
 def load_gencode_cds(
     cds_bed_gz: Path,
 ) -> tuple[dict[str, list[tuple[int, int, str]]], dict[str, tuple[str, list[tuple[int, int]]]]]:
@@ -452,12 +480,12 @@ def compute_gene_gvcf_coverage(
 
 
 def get_reference_metadata(reference_dir: Path) -> dict[str, str]:
-    """Read reference provenance (ClinVar fileDate, GenCC mtime, ACMG SF version, run date)."""
+    """Read reference provenance (ClinVar fileDate, GenCC mtime, GENCODE release in use, ACMG SF version, run date)."""
     meta = {
         "run_date": datetime.date.today().isoformat(),
         "clinvar_date": "unknown",
         "gencc_date": "unknown",
-        "gencode_release": "v46",
+        "gencode_release": resolve_gencode_cds(reference_dir, quiet=True)[1],
         "acmg_sf_version": f"{ACMG_SF_VERSION} ({len(ACMG_SF_GENES)} genes)",
     }
     clinvar_vcf = reference_dir / "clinvar_GRCh38.norm.vcf.gz"

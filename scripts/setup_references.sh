@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Unified Reference Setup & Annual Refresh Script
-# Downloads/indexes static GRCh38 references (FASTA, GENCODE v46 CDS BED) once,
+# Downloads/indexes static GRCh38 references (FASTA, GENCODE CDS BED) once,
 # and downloads/normalizes dynamic clinical databases (NCBI ClinVar GRCh38, GenCC).
 #
 # Usage:
@@ -111,40 +111,49 @@ else
   echo "[1/4] GRCh38 FASTA ready: ${FASTA_BGZ}"
 fi
 
-# 3. Static: GENCODE v46 CDS BED
-GTF_URL="https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_46/gencode.v46.basic.annotation.gtf.gz"
-GTF_GZ="${REFERENCE_DIR}/gencode.v46.basic.annotation.gtf.gz"
-CDS_BED_GZ="${REFERENCE_DIR}/gencode.v46.cds.nochr.bed.gz"
-if [[ ! -f "${GTF_GZ}" ]]; then
-  echo "[2/4] Downloading GENCODE v46 basic annotation GTF (~30 MB)..."
-  fetch "${GTF_URL}" "${GTF_GZ}"
-fi
-if [[ ! -f "${CDS_BED_GZ}" || ! -f "${CDS_BED_GZ}.tbi" ]]; then
-  echo "[2/4] Extracting harmonized GENCODE v46 CDS BED..."
-  gzip -dc "${GTF_GZ}" \
-    | awk -F'\t' '
-      $0 !~ /^#/ && $3 == "CDS" {
-        chr = $1
-        sub(/^chr/, "", chr)
-        if (chr == "M") chr = "MT"
-        if (chr ~ /^([1-9]|1[0-9]|2[0-2]|X|Y|MT)$/) {
-          gene = ""
-          # Two-argument match() so mawk (the default awk on Ubuntu without gawk) runs this too
-          if (match($9, /gene_name "[^"]+"/)) gene = substr($9, RSTART + 11, RLENGTH - 12)
-          if (gene != "") {
-            start = $4 - 1
-            if (start < 0) start = 0
-            print chr "\t" start "\t" $5 "\t" gene
+# 3. Static: GENCODE CDS BED. Keep both releases equal to GENCODE_RELEASE and GENCODE_FALLBACK_RELEASE in
+# scripts/lib/constants.py (GENCODE 50 pairs with Ensembl 116). A new release changes gene bounds, so a run without
+# --refresh keeps the previous release's BED when only that one is built; the steps then use it and say so.
+GENCODE_RELEASE="50"
+GENCODE_FALLBACK_RELEASE="46"
+GTF_URL="https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_${GENCODE_RELEASE}/gencode.v${GENCODE_RELEASE}.basic.annotation.gtf.gz"
+GTF_GZ="${REFERENCE_DIR}/gencode.v${GENCODE_RELEASE}.basic.annotation.gtf.gz"
+CDS_BED_GZ="${REFERENCE_DIR}/gencode.v${GENCODE_RELEASE}.cds.nochr.bed.gz"
+OLD_CDS_BED_GZ="${REFERENCE_DIR}/gencode.v${GENCODE_FALLBACK_RELEASE}.cds.nochr.bed.gz"
+if [[ "${REFRESH}" -eq 0 && ! -f "${CDS_BED_GZ}" && -f "${OLD_CDS_BED_GZ}" ]]; then
+  echo "[2/4] GENCODE v${GENCODE_FALLBACK_RELEASE} CDS BED kept until a --refresh builds v${GENCODE_RELEASE}: ${OLD_CDS_BED_GZ}"
+else
+  if [[ ! -f "${GTF_GZ}" ]]; then
+    echo "[2/4] Downloading GENCODE v${GENCODE_RELEASE} basic annotation GTF (~30 MB)..."
+    fetch "${GTF_URL}" "${GTF_GZ}"
+  fi
+  if [[ ! -f "${CDS_BED_GZ}" || ! -f "${CDS_BED_GZ}.tbi" ]]; then
+    echo "[2/4] Extracting harmonized GENCODE v${GENCODE_RELEASE} CDS BED..."
+    gzip -dc "${GTF_GZ}" \
+      | awk -F'\t' '
+        $0 !~ /^#/ && $3 == "CDS" {
+          chr = $1
+          sub(/^chr/, "", chr)
+          if (chr == "M") chr = "MT"
+          if (chr ~ /^([1-9]|1[0-9]|2[0-2]|X|Y|MT)$/) {
+            gene = ""
+            # Two-argument match() so mawk (the default awk on Ubuntu without gawk) runs this too
+            if (match($9, /gene_name "[^"]+"/)) gene = substr($9, RSTART + 11, RLENGTH - 12)
+            if (gene != "") {
+              start = $4 - 1
+              if (start < 0) start = 0
+              print chr "\t" start "\t" $5 "\t" gene
+            }
           }
         }
-      }
-    ' \
-    | sort -k1,1 -k2,2n -k3,3n -u \
-    | bgzip -c > "${CDS_BED_GZ}.part"
-  mv -f "${CDS_BED_GZ}.part" "${CDS_BED_GZ}"
-  tabix -f -p bed "${CDS_BED_GZ}"
-else
-  echo "[2/4] GENCODE v46 CDS BED ready: ${CDS_BED_GZ}"
+      ' \
+      | sort -k1,1 -k2,2n -k3,3n -u \
+      | bgzip -c > "${CDS_BED_GZ}.part"
+    mv -f "${CDS_BED_GZ}.part" "${CDS_BED_GZ}"
+    tabix -f -p bed "${CDS_BED_GZ}"
+  else
+    echo "[2/4] GENCODE v${GENCODE_RELEASE} CDS BED ready: ${CDS_BED_GZ}"
+  fi
 fi
 
 # 4. Dynamic: NCBI ClinVar GRCh38 (re-downloaded on --refresh)

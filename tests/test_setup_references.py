@@ -60,8 +60,8 @@ def tree(tmp_path):
     ref = root / "data" / "reference"
     ref.mkdir(parents=True)
     for name in ("GRCh38.primary_assembly.fa.bgz", "GRCh38.primary_assembly.fa.bgz.fai",
-                 "gencode.v46.basic.annotation.gtf.gz", "gencode.v46.cds.nochr.bed.gz",
-                 "gencode.v46.cds.nochr.bed.gz.tbi", "clinvar_GRCh38.vcf.gz", "clinvar_GRCh38.vcf.gz.tbi",
+                 "gencode.v50.basic.annotation.gtf.gz", "gencode.v50.cds.nochr.bed.gz",
+                 "gencode.v50.cds.nochr.bed.gz.tbi", "clinvar_GRCh38.vcf.gz", "clinvar_GRCh38.vcf.gz.tbi",
                  "clinvar_GRCh38.norm.vcf.gz", "clinvar_GRCh38.norm.vcf.gz.tbi",
                  "clinvar_clinical.norm.vcf.gz", "clinvar_clinical.norm.vcf.gz.tbi"):
         (ref / name).write_text("old", encoding="utf-8")
