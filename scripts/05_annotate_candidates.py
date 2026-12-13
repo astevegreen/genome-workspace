@@ -33,7 +33,7 @@ from lib.genomics import (
 )
 from lib.identity import IDENTITY_FAILED_PREFIX as IDENTITY_FAILED_PREFIX  # re-exported for the tests
 from lib.identity import bam_results_usable
-from lib.report_md import condition_cell, md_cell, qc_triplet
+from lib.report_md import bottom_line, condition_cell, count_phrase, md_cell, qc_triplet, sections_ref
 from lib.versions import report_heading
 
 REPO_ROOT = SCRIPT_DIR.parent
@@ -367,6 +367,37 @@ def render_cnv_sv_table(rows: list[dict[str, Any]], max_rows: int = 40) -> str:
     return "\n".join(lines) + "\n"
 
 
+# Section 8's list of regions short-read WGS resolves poorly; the bottom line counts them as areas not fully checked
+BLIND_SPOT_AREAS = (
+    "SMN1/SMN2", "FMR1", "HBA1/HBA2", "CYP21A2", "GBA1", "PMS2", "PKD1", "CYP2D6", "Repeat Expansions",
+)
+
+
+def blind_spot_areas_text() -> str:
+    """Section 8's bolded list of BLIND_SPOT_AREAS, the repeat genes named after the last one."""
+    *head, last = BLIND_SPOT_AREAS
+    return ", ".join(f"**{a}**" for a in head) + f", and **{last}** (*HTT*, *DMPK*, *FXN*, *C9orf72*, *ATXN* genes)"
+
+
+def carrier_bottom_line(
+    n_section2: int, n_section3: int, n_carrier: int, lof_status: str = "assessed"
+) -> list[str]:
+    """The carrier report's bottom line (D-16). Section 2 counts its ClinVar P/LP table and the 2b LoF candidates,
+    section 4 its carrier table and the possible-carrier LoF lines. A 2b scan that was not fully run counts as one
+    more area not fully checked, next to section 8's blind spots."""
+    areas = len(BLIND_SPOT_AREAS)
+    area_sections = ["8"]
+    if lof_status != "assessed":
+        areas += 1
+        area_sections.append("2b")
+    return bottom_line([
+        f"{count_phrase(n_section2, 'finding', 'findings')} to discuss with a clinician (section 2)",
+        f"{count_phrase(n_section3, 'homozygous, hemizygous or possible compound-het result', 'homozygous, hemizygous or possible compound-het results')} (section 3)",
+        f"{count_phrase(n_carrier, 'carrier result', 'carrier results')} (section 4)",
+        f"{count_phrase(areas, 'area', 'areas')} not fully checked {sections_ref(area_sections)}",
+    ])
+
+
 def blind_spot_bam_pointer(bam_usable: bool) -> list[str]:
     """Section 8's pointer to Step 10's report (REP-27). Step 10 runs after this step, so the line is conditional;
     it is left out when the identity QC failed, because Step 10's results are then withheld."""
@@ -522,6 +553,10 @@ def main() -> None:
         "It is **not** a clinical diagnostic test. Any actionable, incidental, or reproductive carrier finding must be confirmed "
         "by a CLIA-certified clinical laboratory and reviewed with a physician or certified genetic counselor.",
         "",
+        *carrier_bottom_line(
+            len(clean_incidental) + len(novel_acmg_lofs), len(clean_hom_hemi),
+            len(clean_carrier) + len(lof_carriers), lof_status,
+        ),
         "## 1. Run Summary",
         f"- **Personal normalized variant records scanned (GRCh38 primary contigs):** {stats.get('total_variant_records', 0):,}{non_ref}",
         f"- **Incidental / Autosomal Dominant / ACMG SF {ACMG_SF_VERSION} P/LP hits (after artifact filter):** {len(clean_incidental)} *(raw: {counts['incidental_ad_acmg']})*",
@@ -602,8 +637,7 @@ def main() -> None:
         render_cnv_sv_table(cnv_sv_ok, max_rows=30),
         "## 8. Known 30x Short-Read WGS Blind Spots",
         "A negative result above does **not** rule out carrier status in regions poorly resolved by 150 bp short-read WGS: "
-        "**SMN1/SMN2**, **FMR1**, **HBA1/HBA2**, **CYP21A2**, **GBA1**, **PMS2**, **PKD1**, **CYP2D6**, and **Repeat Expansions** "
-        "(*HTT*, *DMPK*, *FXN*, *C9orf72*, *ATXN* genes). See `docs/wgs_blind_spots.md` for details.",
+        f"{blind_spot_areas_text()}. See `docs/wgs_blind_spots.md` for details.",
         *blind_spot_bam_pointer(bam_results_usable(reports_dir)),
     ])
 
