@@ -33,6 +33,7 @@ from lib.genomics import (
 )
 from lib.identity import IDENTITY_FAILED_PREFIX as IDENTITY_FAILED_PREFIX  # re-exported for the tests
 from lib.identity import bam_results_usable
+from lib.lof_mechanism import CLINGEN_HI_RETRIEVED, TTN_PSI_MIN, lof_mechanism_reason
 from lib.report_md import bottom_line, condition_cell, count_phrase, md_cell, qc_triplet, sections_ref
 from lib.versions import report_heading
 
@@ -263,6 +264,70 @@ def split_biallelic_lofs(
         second_hit = lof_count[gene] >= 2 or _alt_allele_count(str(r.get("gt", ""))) >= 2 or gene in plp_genes
         (carriers if gene in ACMG_SF_BIALLELIC and not second_hit else reportable).append(r)
     return reportable, carriers
+
+
+def split_lof_mechanism(
+    reportable: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split split_biallelic_lofs' reportable candidates into (listed, other) by D-11 (F-10).
+
+    A candidate stays in section 2b only where loss of function is the gene's known mechanism (ClinGen HI score 3;
+    TTN only in exons with PSI >= 90%). ACMG_SF_BIALLELIC genes keep W-08's two-hit rule and stay listed. The rest
+    go to the appendix, each with its `mechanism_reason`.
+    """
+    listed: list[dict[str, Any]] = []
+    other: list[dict[str, Any]] = []
+    for r in reportable:
+        reason = None if r["gene"] in ACMG_SF_BIALLELIC else lof_mechanism_reason(r["gene"], int(r["pos"]))
+        if reason is None:
+            listed.append(r)
+        else:
+            other.append({**r, "mechanism_reason": reason})
+    return listed, other
+
+
+def render_lof_table(rows: list[dict[str, Any]], include_reason: bool = False) -> list[str]:
+    """The LoF candidate table of section 2b, or of the appendix with a column for why a row is not in 2b."""
+    header = "| Gene | Variant (GRCh38) | GT | DP/GQ/AB | Consequence | HGVS | gnomAD v4 AF |"
+    sep = "|---|---|---|---|---|---|---|"
+    if include_reason:
+        header += " Not in 2b because |"
+        sep += "---|"
+    lines = [header, sep]
+    for r in rows:
+        line = (
+            f"| **{r['gene']}** | `{r['chrom']}:{r['pos']} {r['ref']}>{r['alt']}` | `{r['gt']}` | "
+            f"{qc_triplet(r)} | {md_cell(r.get('consequence', ''))} | "
+            f"{md_cell(r.get('hgvsp') or r.get('hgvsc') or '-')} | {format_af(r.get('gnomad_af'), r.get('gnomad_status'))} |"
+        )
+        if include_reason:
+            line += f" {md_cell(r.get('mechanism_reason', ''))} |"
+        lines.append(line)
+    return [*lines, ""]
+
+
+LOF_MECHANISM_NOTE = (
+    "_Listed only in genes where loss of function is the known disease mechanism (ClinGen haploinsufficiency "
+    f"score 3, retrieved {CLINGEN_HI_RETRIEVED}; in *TTN*, only exons highly expressed in the heart, "
+    f"PSI ≥ {TTN_PSI_MIN}%), and in recessive genes with two variants. A single variant in a recessive gene is in "
+    "section 4; the other variants are in the Appendix._"
+)
+LOF_APPENDIX_HEADING = f"## Appendix. Other Rare `HIGH`-Impact Variants in ACMG SF {ACMG_SF_VERSION} Genes"
+
+
+def lof_appendix_lines(rows: list[dict[str, Any]], lof_status: str, lof_gap: str) -> list[str]:
+    """The appendix of rare HIGH-impact variants that D-11 keeps out of section 2b; not counted as findings."""
+    lines = [
+        LOF_APPENDIX_HEADING,
+        "_Rare `HIGH`-impact variants from the section 2b scan in genes where loss of function is not the known "
+        "disease mechanism, or in *TTN* exons with low expression in the heart. Not counted as findings._",
+        "",
+    ]
+    if lof_status == "not_assessed":
+        return [*lines, f"_{lof_gap[0].upper()}{lof_gap[1:]}. Re-run Step 5 to retry._", ""]
+    if rows:
+        return [*lines, *render_lof_table(rows, include_reason=True)]
+    return [*lines, "_None identified among the assessed variants._" if lof_status == "partial" else "_None identified._", ""]
 
 
 def comphet_eligible_after_flags(row: dict[str, Any]) -> bool:
@@ -503,9 +568,13 @@ def main() -> None:
         ),
         enriched_rows,
     )
-    # Step 8 counts novel_acmg_lof as medically actionable, so carrier-only candidates go in their own list
+    # D-11 (F-10): only genes where loss of function is the known mechanism stay in 2b
+    novel_acmg_lofs, lof_other = split_lof_mechanism(novel_acmg_lofs)
+    # Step 8 counts novel_acmg_lof as medically actionable, so carrier-only candidates and the appendix's
+    # other rare high-impact variants go in their own lists
     data["novel_acmg_lof"] = novel_acmg_lofs
     data["novel_acmg_lof_carrier"] = lof_carriers
+    data["novel_acmg_lof_other"] = lof_other
     # A VEP outage must not read as "none found": Steps 8 and 13 read these two keys
     lof_status = lof_scan_status(scan_stats)
     lof_vep_unavailable = scan_stats.get("vep_unavailable", 0)
@@ -561,6 +630,8 @@ def main() -> None:
         f"- **Personal normalized variant records scanned (GRCh38 primary contigs):** {stats.get('total_variant_records', 0):,}{non_ref}",
         f"- **Incidental / Autosomal Dominant / ACMG SF {ACMG_SF_VERSION} P/LP hits (after artifact filter):** {len(clean_incidental)} *(raw: {counts['incidental_ad_acmg']})*",
         f"- **Unreported rare `HIGH`-impact LoF variants in ACMG SF {ACMG_SF_VERSION} genes:** {lof_summary}",
+        f"- **Other rare `HIGH`-impact variants in ACMG SF {ACMG_SF_VERSION} genes (not counted as findings; "
+        f"Appendix):** {len(lof_other) if lof_status != 'not_assessed' else lof_gap}",
         f"- **Homozygous / Hemizygous / Potential Compound-Het P/LP hits:** {len(clean_hom_hemi)}",
         f"- **Autosomal Recessive / X-linked Carrier (Het `0/1`) P/LP hits (after artifact filter):** {len(clean_carrier)} *(raw: {counts['carrier_ar_xl']})*",
         f"- **Other P/LP hits (Uncertain/Unmapped MOI, after artifact filter):** {len(clean_unknown)} *(raw: {counts['plp_unknown_moi']})*",
@@ -578,20 +649,14 @@ def main() -> None:
         f"### 2b. Unreported Rare `HIGH`-Impact LoF Candidates in ACMG SF {ACMG_SF_VERSION} Genes",
         "_VEP HIGH-impact (e.g. frameshift, stop-gained, or canonical splice) variants (`PASS`, gnomAD AF < 0.1% or absent) not yet cataloged as ClinVar P/LP._",
         "",
+        LOF_MECHANISM_NOTE,
+        "",
     ]
 
     if lof_status == "not_assessed":
         md.append(f"_{lof_gap[0].upper()}{lof_gap[1:]}. Re-run Step 5 to retry._\n")
     elif novel_acmg_lofs:
-        md.append("| Gene | Variant (GRCh38) | GT | DP/GQ/AB | Consequence | HGVS | gnomAD v4 AF |")
-        md.append("|---|---|---|---|---|---|---|")
-        for r in novel_acmg_lofs:
-            md.append(
-                f"| **{r['gene']}** | `{r['chrom']}:{r['pos']} {r['ref']}>{r['alt']}` | `{r['gt']}` | "
-                f"{qc_triplet(r)} | {md_cell(r.get('consequence', ''))} | "
-                f"{md_cell(r.get('hgvsp') or r.get('hgvsc') or '-')} | {format_af(r.get('gnomad_af'), r.get('gnomad_status'))} |"
-            )
-        md.append("")
+        md.extend(render_lof_table(novel_acmg_lofs))
     elif lof_status == "partial":
         md.append("_None identified among the assessed variants._\n")
     else:
@@ -639,6 +704,8 @@ def main() -> None:
         "A negative result above does **not** rule out carrier status in regions poorly resolved by 150 bp short-read WGS: "
         f"{blind_spot_areas_text()}. See `docs/wgs_blind_spots.md` for details.",
         *blind_spot_bam_pointer(bam_results_usable(reports_dir)),
+        "",
+        *lof_appendix_lines(lof_other, lof_status, lof_gap),
     ])
 
     report_path = reports_dir / "carrier_screening_report.md"
