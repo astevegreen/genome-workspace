@@ -389,3 +389,11 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       Recommend Option 1. **Decided 12 Dec: Option 1, kept as built.**
     - Report wording questions in PR bodies #101-#117. **Decided 12 Dec:** a borderline repeat inside parentheses in
       the couple report reads `(INTERMEDIATE, borderline)`; every other wording stays as built.
+24. [ ] **Owner wording questions from item 21 (PR #125).** Step 8 now checks a chrX hit inside a pseudoautosomal
+    region in the partner, like an autosomal hit. The recommendation leads each item.
+    - Section 3's intro still reads "For every non-X/MT gene where one partner carries...", which now leaves out the
+      PAR genes it checks. Option 1: "For every autosomal or pseudoautosomal gene...". Option 2: keep. Recommend
+      Option 1.
+    - A female partner's PAR hit is still also listed in section 4a (maternal X-linked), whose caption gives a 50% risk
+      to male offspring whatever the father carries; that does not hold at a diploid PAR locus. Option 1: leave PAR
+      hits out of 4a, as 4d already does for the male. Option 2: keep them with a footnote. Recommend Option 1.
