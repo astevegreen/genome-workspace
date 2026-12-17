@@ -368,7 +368,7 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
 21. [x] **Step 8: male chrX hits in the pseudoautosomal regions.** A male partner's chrX ClinVar P/LP hit inside a
     pseudoautosomal region is neither listed by Step 8 nor checked in the partner: the partner check skips chrX, and
     the male X-linked list (F-06, #86) leaves out PAR hits because he is not hemizygous there. A gap from before F-06.
-    Done (PR pending): a chrX hit in PAR1/PAR2, from either partner, now enters the section 3 partner check.
+    Done (PR #125): a chrX hit in PAR1/PAR2, from either partner, now enters the section 3 partner check.
 22. [ ] **Step 12 front page: record step outcomes before Step 12 runs.** `run_sample.sh` writes `run_status.json`
     only when it exits, so Step 12's `00_start_here` page (and `stale_banner`) cannot list the current run's skipped or
     failed steps. Recommendation: record each step's outcome as it finishes, before Step 12. (From F-14, PR #110.)
