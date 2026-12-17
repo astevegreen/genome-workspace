@@ -168,6 +168,18 @@ def test_withheld_hla_is_listed_as_not_fully_called_in_section1() -> None:
     assert "Not fully called:" in section1 and "`HLA-A`" in section1 and "`HLA-B`" in section1
 
 
+def test_withheld_hla_limitation_names_the_qc_not_the_install() -> None:
+    # Identity QC failed: installing T1K would not help, so section 3 says why HLA is missing instead
+    md = _card(_entries(None), bam_withheld=BAM_WITHHELD_IDENTITY_QC)
+    hla_line = next(ln for ln in md.splitlines() if ln.startswith("- ***HLA-A* / *HLA-B*"))
+    assert "BAM results withheld: sample identity QC failed" in hla_line
+    assert "clinical HLA testing" in hla_line
+    assert "setup_bam_tools.sh" not in hla_line
+    # with no BAM results at all, the install hint stays
+    plain_line = next(ln for ln in _card(_entries(None)).splitlines() if ln.startswith("- ***HLA-A* / *HLA-B*"))
+    assert "setup_bam_tools.sh" in plain_line and "withheld" not in plain_line
+
+
 def test_withheld_rows_get_the_pharmcat_column() -> None:
     md = _card(_entries(None), pharmcat={"CYP2C19": "agrees"}, bam_withheld=BAM_WITHHELD_IDENTITY_QC)
     rows = _table(md)

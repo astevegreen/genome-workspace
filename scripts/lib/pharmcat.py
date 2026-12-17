@@ -163,6 +163,7 @@ def write_pharmcat_input(
                 rows.setdefault(key, (r.id, r.qual, filters, _input_gt(r.samples[0].get("GT"), filters)))
         variant_starts = {(c, s) for c, s, _ in rows}
         n_variants = len(rows)
+        n_withheld = sum(1 for _, _, filters, _ in rows.values() if any(f != "PASS" for f in filters))
         n_fills = 0
         for contig, pos, ref, alts in fills:
             if (contig, pos - 1) in variant_starts or not alts:
@@ -185,7 +186,12 @@ def write_pharmcat_input(
     pysam.tabix_compress(str(tmp), str(out_vcf), force=True)
     tmp.unlink()
     pysam.tabix_index(str(out_vcf), preset="vcf", force=True, csi=True)
-    return {"variant_records": n_variants, "reference_fills": n_fills, "positions_confirmed_ref": len(fills)}
+    return {
+        "variant_records": n_variants,
+        "variant_records_withheld": n_withheld,
+        "reference_fills": n_fills,
+        "positions_confirmed_ref": len(fills),
+    }
 
 
 def cyrius_to_outside(genotype: str | None) -> str | None:
@@ -522,12 +528,16 @@ def render_crosscheck_report(
     line from `identity_qc` (as on the medication card; None leaves the line out, {} reads "not run"), and the
     "IDENTITY CHECK FAILED - " title prefix on a VCF sex-check MISMATCH. `versions` defaults to collect_versions()."""
     counts = {s: sum(1 for r in rows if r["status"] == s) for s in STATUS_ORDER}
+    withheld = (
+        f" ({meta['variant_records_withheld']} non-PASS, withheld as no-calls)"
+        if "variant_records_withheld" in meta else ""
+    )
     md = [
         f"# {identity_title_prefix(identity_qc)}PharmCAT Cross-Check of the Medication Card — {sample.title()}",
         "",
         report_header(sample, identity_qc, meta.get("run_date"), versions),
         f"**Run date:** {meta.get('run_date', '')} | **PharmCAT:** {meta.get('pharmcat_version', 'unknown')} | "
-        f"**Input:** {meta.get('variant_records', 0)} PGx-region variant records + {meta.get('reference_fills', 0)} "
+        f"**Input:** {meta.get('variant_records', 0)} PGx-region variant records{withheld} + {meta.get('reference_fills', 0)} "
         f"gVCF-confirmed reference calls (0/0 blocks at >= {meta.get('min_dp', REF_BLOCK_MIN_DP)}x)",
         "",
         "PharmCAT is the reference CPIC caller: it builds full star-allele diplotypes from every defining position, "
