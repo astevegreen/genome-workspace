@@ -7,6 +7,7 @@ data, tool or network access.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
@@ -345,10 +346,40 @@ JSON
     assert "step 7" not in proc.stdout
 
 
+def test_annual_checkup_final_line_leaves_out_skips_by_design(annual):
+    """W-15, Option 2: a skip run_sample.sh marks "expected" is not listed; an unexpected skip still is."""
+    _exe(annual["root"] / "scripts" / "run_sample.sh", STUB_RUN_SAMPLE + """
+mkdir -p "results/$1"
+cat > "results/$1/run_status.json" <<'JSON'
+{
+  "steps": {
+    "step_09": {"state": "skipped", "expected": true, "reason": "PRS reference distributions not built"},
+    "step_10": {"state": "skipped", "expected": true, "reason": "no alignment file linked"}
+  }
+}
+JSON
+if [[ "$1" == synth_b ]]; then
+  sed -i 's/"step_10": {"state": "skipped", "expected": true,/"step_10": {"state": "skipped",/' "results/$1/run_status.json"
+fi
+""")
+    proc = _run(annual, "run_annual_checkup.sh")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert "  - synth_b: step 10 skipped: no alignment file linked" in proc.stdout
+    assert "synth_a:" not in proc.stdout and "step 9" not in proc.stdout
+
+
+def test_annual_checkup_with_the_real_run_sample_and_only_skips_by_design_ends_clean(tree):
+    _exe(tree["root"] / "scripts" / "setup_references.sh", STUB_SETUP_REFERENCES)
+    proc = _run(tree, "run_annual_checkup.sh")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert _status(tree, "synth_a")["steps"]["step_10"]["expected"] is True
+    assert "Annual checkup complete! Reports are in results/reports/." in proc.stdout
+    assert "skipped or failed" not in proc.stdout
+
+
 # ---------------------------------------------------------------- run_status.json (W-15)
 
 def _status(tree, label: str = "synth_a") -> dict:
-    import json
     return json.loads((tree["root"] / "results" / label / "run_status.json").read_text(encoding="utf-8"))
 
 
@@ -366,9 +397,11 @@ def test_run_status_records_skipped_step_9_and_failed_step_12_and_sets_the_old_p
     steps = _status(tree)["steps"]
     assert steps["step_09"]["state"] == "skipped" and "superseded" in steps["step_09"]["reason"]
     assert steps["step_10"]["state"] == "skipped"
-    assert steps["step_12"]["state"] == "failed"
+    assert steps["step_09"]["expected"] is True and steps["step_10"]["expected"] is True  # skips by design
+    assert steps["step_12"]["state"] == "failed" and "expected" not in steps["step_12"]
     assert [steps[k]["state"] for k in ("step_03", "step_04", "step_05", "step_07", "step_11")] == ["ok"] * 5
     assert _status(tree)["exit_code"] == 0 and _status(tree)["run_date"]
+    assert _status(tree)["in_progress"] is False
     assert isinstance(_status(tree)["started_at"], int) and _status(tree)["started_at"] > 1_700_000_000
     assert not (rep / "polygenic_risk_report.md").exists() and not (rep / "polygenic_risk_report.pdf").exists()
     assert (rep / "other_report.md").exists()
@@ -389,12 +422,46 @@ def test_run_status_records_a_step_that_ran_and_a_fatal_failure(tree):
     assert bad.returncode != 0
     status = _status(tree)
     assert status["exit_code"] == bad.returncode and "step_07" not in status["steps"]
+    assert status["in_progress"] is False and status["steps"]["step_04"]["state"] == "ok"
+
+
+def test_run_status_identity_failure_skip_of_step_10_is_not_marked_expected(tree):
+    _with_bam_and_prs(tree)
+    proc = _run(tree, "run_sample.sh", "synth_a", fail="03")
+    assert proc.returncode == 1
+    step10 = _status(tree)["steps"]["step_10"]
+    assert step10["state"] == "skipped" and "expected" not in step10
+
+
+# Records a copy of run_status.json as it stands when Step 12 starts, then behaves like FAKE_PYTHON
+PYTHON_COPYING_STATUS_AT_STEP_12 = FAKE_PYTHON.replace(
+    'script="$(basename "$1")"; shift\n',
+    'script="$(basename "$1")"; shift\n'
+    '[[ "${script}" == 12_* ]] && cp "results/$1/run_status.json" "${STATUS_AT_STEP_12}"\n')
+
+
+def test_run_status_already_lists_this_runs_steps_when_step_12_runs(tree, tmp_path):
+    """Item 22: Step 12's front page reads this run's outcomes, so they are on disk before Step 12 starts."""
+    _exe(tree["root"] / ".venv-wsl" / "bin" / "python", PYTHON_COPYING_STATUS_AT_STEP_12)
+    old = tree["root"] / "results" / "synth_a"
+    old.mkdir(parents=True)
+    (old / "run_status.json").write_text('{"started_at": 1, "steps": {"step_04": {"state": "failed"}}}',
+                                         encoding="utf-8")
+    copy = tmp_path / "status_at_step_12.json"
+    tree["env"]["STATUS_AT_STEP_12"] = str(copy)
+    proc = _run(tree, "run_sample.sh", "synth_a", fail="11")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    seen = json.loads(copy.read_text(encoding="utf-8"))
+    assert seen["in_progress"] is True and seen["exit_code"] is None
+    assert seen["started_at"] == _status(tree)["started_at"] > 1  # this run's, not the earlier file
+    assert list(seen["steps"]) == ["step_03", "step_04", "step_05", "step_07", "step_09", "step_10", "step_11"]
+    assert seen["steps"]["step_04"]["state"] == "ok" and seen["steps"]["step_11"]["state"] == "failed"
+    assert list(_status(tree)["steps"])[-1] == "step_12"
 
 
 def _step13_snapshot_meta(tmp_path, monkeypatch, status_text):
     """Run Step 13's main() on a fake repo with no tracked variants; return the written snapshot's meta."""
     import importlib.util
-    import json
     monkeypatch.syspath_prepend(str(SCRIPTS))
     spec = importlib.util.spec_from_file_location("step13_run_status", SCRIPTS / "13_annual_snapshot.py")
     mod = importlib.util.module_from_spec(spec)

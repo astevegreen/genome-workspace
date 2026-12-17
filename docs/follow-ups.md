@@ -326,12 +326,14 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       text recommends FMR1 for the female partner only. Recommend: FMR1 for the female partner only, SMN1 for either.
       The owner approved the other question and left this one open. **Decided** (Owner, 12 Dec: D-7c). Done (#86).
 18. [ ] **Follow-ups from the 12 Dec improvement push.**
-    - [ ] Step 10 still reads Step 4's compound-het TSV for its phasing check, so pairs that Step 5 later drops (common
+    - [x] Step 10 still reads Step 4's compound-het TSV for its phasing check, so pairs that Step 5 later drops (common
       at BA1, or artifact-flagged) still get an extra phasing check there (after W-09, #71).
+      Done (PR #126): Step 10 pairs only hets Step 5 still flags; Step 4's file is the fallback without Step 5.
     - [ ] SV overlap uses GENCODE CDS bounds only (W-12, #73), so an SV that touches only a UTR is missed. A GTF loader
       for full gene bounds would close it.
-    - [ ] Step 7 still stops when a gene's contig is missing from a file; Step 8 now shows "Not checked" instead
+    - [x] Step 7 still stops when a gene's contig is missing from a file; Step 8 now shows "Not checked" instead
       (W-17, #74).
+      Already true: Step 7 keeps going (#36 coverage audit, #47 markers); it reads such a gene as 100% no-call.
     - [x] The PharmCAT input withholds non-PASS records as no-calls (W-04, #62), but its stats don't count how many
       were withheld. Done (PR #124).
     - [ ] Snapshot side effects for the next "what changed" report: single-het recessive ACMG loss-of-function variants
@@ -362,15 +364,16 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
     - Couple screen: "Not fully checked" replaces "Cleared" when VEP couldn't assess some partner calls. Option 1:
       keep. Option 2: keep "Cleared" with a footnote. Recommend Option 1.
     - The annual run's last line lists skipped-by-design steps on most runs (W-15). Option 1: keep. Option 2: list
-      only unexpected skips. Recommend Option 2, as a small later fix.
+      only unexpected skips. Recommend Option 2, as a small later fix. Done (PR #127).
     - The section 3 HLA line on the card still suggests running `setup_bam_tools.sh` when BAM results are withheld for
       identity QC. Option 1: leave. Option 2: reword in a later item. Recommend Option 2. Done (PR #124).
 21. [ ] **Step 8: male chrX hits in the pseudoautosomal regions.** A male partner's chrX ClinVar P/LP hit inside a
     pseudoautosomal region is neither listed by Step 8 nor checked in the partner: the partner check skips chrX, and
     the male X-linked list (F-06, #86) leaves out PAR hits because he is not hemizygous there. A gap from before F-06.
-22. [ ] **Step 12 front page: record step outcomes before Step 12 runs.** `run_sample.sh` writes `run_status.json`
+22. [x] **Step 12 front page: record step outcomes before Step 12 runs.** `run_sample.sh` writes `run_status.json`
     only when it exits, so Step 12's `00_start_here` page (and `stale_banner`) cannot list the current run's skipped or
     failed steps. Recommendation: record each step's outcome as it finishes, before Step 12. (From F-14, PR #110.)
+    Done (PR #127).
 23. [ ] **Owner decisions from the 12 Dec stretch round.** The recommendation leads each item.
     - *FGF14* pathogenic threshold. STRipy and D-21 use >=250 (built, F-19, PR #113); STRchive's current curation uses
       intermediate 180-319 and pathogenic >=320. Option 1: keep 250 (matches D-21). Option 2: switch to 320.

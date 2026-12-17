@@ -174,7 +174,7 @@ def stale_banner(md_path: Path, status_path: Path) -> str:
     """Banner text when the .md is older than this run's start (run_status.json "started_at", epoch seconds).
 
     Empty when the .md is current, the status file is absent or unreadable, or it has no started_at (older files).
-    run_status.json's own mtime is not used: run_sample.sh writes it when it exits, after every report.
+    run_status.json's own mtime is not used: run_sample.sh rewrites it after every step, so it is always newer.
     """
     try:
         started = float(json.loads(status_path.read_text(encoding="utf-8"))["started_at"])
