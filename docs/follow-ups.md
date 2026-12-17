@@ -328,7 +328,7 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
 18. [ ] **Follow-ups from the 12 Dec improvement push.**
     - [x] Step 10 still reads Step 4's compound-het TSV for its phasing check, so pairs that Step 5 later drops (common
       at BA1, or artifact-flagged) still get an extra phasing check there (after W-09, #71).
-      Done (PR #TBD): Step 10 pairs only hets Step 5 still flags; Step 4's file is the fallback without Step 5.
+      Done (PR #126): Step 10 pairs only hets Step 5 still flags; Step 4's file is the fallback without Step 5.
     - [ ] SV overlap uses GENCODE CDS bounds only (W-12, #73), so an SV that touches only a UTR is missed. A GTF loader
       for full gene bounds would close it.
     - [x] Step 7 still stops when a gene's contig is missing from a file; Step 8 now shows "Not checked" instead
