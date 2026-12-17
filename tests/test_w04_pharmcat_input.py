@@ -118,3 +118,22 @@ def test_written_vcf_text_has_no_call_and_haploid_fill(tmp_path: Path) -> None:
     assert gt_by_pos[5000020] == "0"
     assert gt_by_pos[1000050] == "0/0"
     assert gt_by_pos[200] == "0/1"
+
+
+def test_stats_count_the_withheld_records(tmp_path: Path) -> None:
+    gvcf = _write_vcf(tmp_path / "sample_a.genome.vcf.gz", GVCF_BODY, ("1", "X"))
+    variants = _write_vcf(tmp_path / "sample_a.variants.vcf.gz", VARIANTS_BODY, ("1", "X"))
+    positions = _write_vcf(tmp_path / "positions.vcf.gz", POSITIONS_BODY, ("chr1", "chrX"))
+    stats = write_pharmcat_input(variants, gvcf, positions, tmp_path / "s.vcf.bgz", male=True)
+    assert stats["variant_records"] == 4
+    assert stats["variant_records_withheld"] == 2  # the two LowQual records, written as no-calls
+
+
+def test_crosscheck_report_shows_the_withheld_count() -> None:
+    from lib.pharmcat import render_crosscheck_report
+
+    meta = {"run_date": "2026-01-01", "variant_records": 4, "variant_records_withheld": 2, "reference_fills": 3}
+    md = render_crosscheck_report("t", [], meta, versions={})
+    assert "4 PGx-region variant records (2 non-PASS, withheld as no-calls) + 3" in md
+    older = render_crosscheck_report("t", [], {"variant_records": 4, "reference_fills": 3}, versions={})
+    assert "4 PGx-region variant records + 3" in older  # stats from before the count: no claim either way

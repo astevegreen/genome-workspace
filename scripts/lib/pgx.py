@@ -1152,13 +1152,19 @@ def render_pgx_medication_card(
     )
 
     hla_typed = any(e.get("source") == "BAM_T1K" for e in pgx_entries)
+    # with the BAM results withheld (e.g. identity QC failed), installing T1K would not help
+    hla_next_step = (
+        f"BAM results withheld: {bam_withheld}; use clinical HLA testing."
+        if bam_withheld
+        else "run `scripts/setup_bam_tools.sh` (installs T1K) and Step 10, or use clinical HLA testing."
+    )
     hla_limitation = (
         "- ***HLA-A* / *HLA-B* drug hypersensitivity (BAM-typed via T1K):** Two-field HLA alleles were typed from the 30x WGS BAM "
         "(`HLA-B*57:01` abacavir, `HLA-B*58:01` allopurinol, `HLA-B*15:02` and `HLA-A*31:01` carbamazepine). HLA is the most polymorphic "
         "region of the genome; treat these as research-grade and confirm with clinical HLA typing before acting."
         if hla_typed
         else "- ***HLA-A* / *HLA-B* drug hypersensitivity:** Severe hypersensitivity alleles (`HLA-B*57:01` abacavir, `HLA-B*15:02` carbamazepine, "
-        "`HLA-B*58:01` allopurinol, `HLA-A*31:01` carbamazepine) need HLA typing: run `scripts/setup_bam_tools.sh` (installs T1K) and Step 10, or use clinical HLA testing."
+        f"`HLA-B*58:01` allopurinol, `HLA-A*31:01` carbamazepine) need HLA typing: {hla_next_step}"
     )
 
     ugt_bam = any(e.get("gene") == "UGT1A1" and e.get("source") == "BAM_TA_REPEAT" for e in pgx_entries)

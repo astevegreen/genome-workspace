@@ -667,7 +667,7 @@ def test_pharmcat_input_fills_only_well_covered_reference(tmp_path: Path) -> Non
 
     out = tmp_path / "s.vcf.bgz"
     stats = write_pharmcat_input(variants, gvcf, positions, out)
-    assert stats == {"variant_records": 1, "reference_fills": 2, "positions_confirmed_ref": 2}
+    assert stats == {"variant_records": 1, "variant_records_withheld": 0, "reference_fills": 2, "positions_confirmed_ref": 2}
     with pysam.VariantFile(str(out)) as vf:
         calls = {(r.pos, r.ref): r.samples[0]["GT"] for r in vf}
     assert calls == {(120, "G"): (0, 0), (150, "C"): (0, 1), (198, "GATTA"): (0, 0)}
