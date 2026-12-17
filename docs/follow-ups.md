@@ -362,15 +362,15 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
     - Couple screen: "Not fully checked" replaces "Cleared" when VEP couldn't assess some partner calls. Option 1:
       keep. Option 2: keep "Cleared" with a footnote. Recommend Option 1.
     - The annual run's last line lists skipped-by-design steps on most runs (W-15). Option 1: keep. Option 2: list
-      only unexpected skips. Recommend Option 2, as a small later fix.
+      only unexpected skips. Recommend Option 2, as a small later fix. Done (PR #TBD).
     - The section 3 HLA line on the card still suggests running `setup_bam_tools.sh` when BAM results are withheld for
       identity QC. Option 1: leave. Option 2: reword in a later item. Recommend Option 2.
 21. [ ] **Step 8: male chrX hits in the pseudoautosomal regions.** A male partner's chrX ClinVar P/LP hit inside a
     pseudoautosomal region is neither listed by Step 8 nor checked in the partner: the partner check skips chrX, and
     the male X-linked list (F-06, #86) leaves out PAR hits because he is not hemizygous there. A gap from before F-06.
-22. [ ] **Step 12 front page: record step outcomes before Step 12 runs.** `run_sample.sh` writes `run_status.json`
+22. [x] **Step 12 front page: record step outcomes before Step 12 runs.** `run_sample.sh` writes `run_status.json`
     only when it exits, so Step 12's `00_start_here` page (and `stale_banner`) cannot list the current run's skipped or
-    failed steps. Recommendation: record each step's outcome as it finishes, before Step 12. (From F-14, PR #110.)
+    failed steps. Recommendation: record each step's outcome as it finishes, before Step 12. (From F-14, PR #110.) Done (PR #TBD).
 23. [ ] **Owner decisions from the 12 Dec stretch round.** The recommendation leads each item.
     - *FGF14* pathogenic threshold. STRipy and D-21 use >=250 (built, F-19, PR #113); STRchive's current curation uses
       intermediate 180-319 and pathogenic >=320. Option 1: keep 250 (matches D-21). Option 2: switch to 320.
