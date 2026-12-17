@@ -380,15 +380,31 @@ def _shared_moi(m: dict[str, Any], male_lbl: str, fem_lbl: str) -> str:
     return "/".join(sorted({str(h.get("moi") or "UNKNOWN") for lbl in (male_lbl, fem_lbl) for h in m.get(f"{lbl}_snv") or []}))
 
 
+def in_x_par(h: dict[str, Any]) -> bool:
+    """True for a chrX hit inside PAR1 or PAR2, where both sexes are diploid."""
+    if str(h.get("chrom")) != "X":
+        return False
+    pos = int(h["pos"]) if h.get("pos") is not None else int(str(h["variant_id"]).split("-")[1])
+    return any(a <= pos <= b for a, b in GRCH38_X_PARS)
+
+
 def male_x_linked_hits(male_hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The male partner's chrX hits outside the pseudoautosomal regions, where he is hemizygous."""
-    def _pos(h: dict[str, Any]) -> int:
-        return int(h["pos"]) if h.get("pos") is not None else int(str(h["variant_id"]).split("-")[1])
+    return [h for h in male_hits if str(h.get("chrom")) == "X" and not in_x_par(h)]
 
-    return [
-        h for h in male_hits
-        if str(h.get("chrom")) == "X" and not any(a <= _pos(h) <= b for a, b in GRCH38_X_PARS)
-    ]
+
+def partner_check_pairs(
+    male_hits: list[dict[str, Any]], fem_hits: list[dict[str, Any]], male_lbl: str, fem_lbl: str
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """(carrier, partner checked, hit) for every hit whose gene the other partner is checked in: autosomal
+    hits, and chrX hits inside a pseudoautosomal region (diploid in both sexes, so checked like an
+    autosomal hit). Other chrX, Y and MT hits are not checked in the partner."""
+    pairs: list[tuple[str, str, dict[str, Any]]] = []
+    for carrier, partner, hits in ((male_lbl, fem_lbl, male_hits), (fem_lbl, male_lbl, fem_hits)):
+        for h in hits:
+            if h["gene"] and (h["chrom"] not in ("X", "Y", "MT") or in_x_par(h)):
+                pairs.append((carrier, partner, h))
+    return pairs
 
 
 def _repeat_no_calls(eh: dict[str, Any]) -> str:
@@ -1204,13 +1220,7 @@ def main() -> None:
         # 2. Partner-Gene Rare/Novel Coding Rescue & Strict PASS+MinDP Reciprocal gVCF Coverage Audit
         print("[Couple] Scanning partner genomes for rare/novel coding variants & PASS gVCF coverage...")
         partner_rescue_rows: list[dict[str, Any]] = []
-        carrier_gene_pairs: list[tuple[str, str, dict[str, Any]]] = []
-        for h in male_hits:
-            if h["gene"] and h["chrom"] not in ("X", "Y", "MT"):
-                carrier_gene_pairs.append((male_lbl, fem_lbl, h))
-        for h in fem_hits:
-            if h["gene"] and h["chrom"] not in ("X", "Y", "MT"):
-                carrier_gene_pairs.append((fem_lbl, male_lbl, h))
+        carrier_gene_pairs = partner_check_pairs(male_hits, fem_hits, male_lbl, fem_lbl)
 
         checked_gene_partner: set[tuple[str, str]] = set()
         # Save the annotation cache even if a later gene fails, so a re-run does not re-query
@@ -1274,6 +1284,7 @@ def main() -> None:
         maternal_mt_snv = [h for h in fem_hits if h["chrom"] == "MT"]
         maternal_x_sv = fem_sv[fem_sv["chrom"].astype(str) == "X"].to_dict("records") if not fem_sv.empty else []
         # The male partner's hemizygous chrX hits: excluded from the partner check above, so listed here
+        # (his pseudoautosomal hits were checked in the partner above instead)
         male_x_snv = male_x_linked_hits(male_hits)
 
         # 4. Autosomal Dominant (AD / AD-AR) & ACMG SF v3.3 in either partner
