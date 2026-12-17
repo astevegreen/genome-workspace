@@ -333,7 +333,7 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
     - [ ] Step 7 still stops when a gene's contig is missing from a file; Step 8 now shows "Not checked" instead
       (W-17, #74).
     - [x] The PharmCAT input withholds non-PASS records as no-calls (W-04, #62), but its stats don't count how many
-      were withheld. Done (PR #TBD).
+      were withheld. Done (PR #124).
     - [ ] Snapshot side effects for the next "what changed" report: single-het recessive ACMG loss-of-function variants
       (now reported as carrier candidates, W-08) will show once as removed, and VUS sub-tier variants (canonicalised
       to VUS, W-22) once as new. Expected, not a fault.
@@ -364,7 +364,7 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
     - The annual run's last line lists skipped-by-design steps on most runs (W-15). Option 1: keep. Option 2: list
       only unexpected skips. Recommend Option 2, as a small later fix.
     - The section 3 HLA line on the card still suggests running `setup_bam_tools.sh` when BAM results are withheld for
-      identity QC. Option 1: leave. Option 2: reword in a later item. Recommend Option 2. Done (PR #TBD).
+      identity QC. Option 1: leave. Option 2: reword in a later item. Recommend Option 2. Done (PR #124).
 21. [ ] **Step 8: male chrX hits in the pseudoautosomal regions.** A male partner's chrX ClinVar P/LP hit inside a
     pseudoautosomal region is neither listed by Step 8 nor checked in the partner: the partner check skips chrX, and
     the male X-linked list (F-06, #86) leaves out PAR hits because he is not hemizygous there. A gap from before F-06.
