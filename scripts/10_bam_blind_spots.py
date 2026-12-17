@@ -1099,6 +1099,43 @@ def check_pair_phasing_in_bam(
     }
 
 
+def _read_tsv_or_none(path: Path) -> pd.DataFrame | None:
+    if not path.exists() or path.stat().st_size <= 10:
+        return None
+    try:
+        return pd.read_csv(path, sep="\t")
+    except pd.errors.EmptyDataError:
+        return None
+
+
+def load_comphet_hets(rep_dir: Path) -> pd.DataFrame | None:
+    """The het calls that still carry `potential_comphet`, one row per variant, or None when there is no input.
+
+    Step 5 clears the flag on hets it marks common (BA1) or as artifacts (`restratify_comphet`), so its enriched TSV
+    is the source. Step 4's comphet TSV is the fallback only when Step 5's output is absent or older than Step 4's
+    (Step 5 not yet run on this Step 4 output); it still holds pairs that Step 5 would drop.
+    """
+    step4_tsv = rep_dir / "snp_indel_hom_hemi_comphet.tsv"
+    step5_tsv = rep_dir / "carrier_screening_plp_enriched.tsv"
+    step5_current = step5_tsv.exists() and (
+        not step4_tsv.exists() or step5_tsv.stat().st_mtime >= step4_tsv.stat().st_mtime
+    )
+    if step5_current:
+        df = _read_tsv_or_none(step5_tsv)
+        if df is None or "potential_comphet" not in df.columns:
+            return None
+        # pandas reads a True/False column as bool, but as object (with NaN) or str when cells are blank or mixed
+        flagged = df["potential_comphet"].astype(str).str.strip().str.lower() == "true"
+        df = df[flagged]
+    else:
+        df = _read_tsv_or_none(step4_tsv)
+        if df is None:
+            return None
+    if "variant_id" in df.columns:
+        df = df.drop_duplicates(subset="variant_id")
+    return df
+
+
 def check_candidate_phasing(
     bam_path: Path, rep_dir: Path, has_chr: bool, reference: Path | None = None
 ) -> list[dict[str, Any]]:
@@ -1106,32 +1143,27 @@ def check_candidate_phasing(
     pairs_to_check: list[dict[str, Any]] = []
 
     # 1. Any same-gene compound het candidates from Step 4/5
-    comphet_tsv = rep_dir / "snp_indel_hom_hemi_comphet.tsv"
-    if comphet_tsv.exists() and comphet_tsv.stat().st_size > 10:
-        try:
-            cdf = pd.read_csv(comphet_tsv, sep="\t")
-            if not cdf.empty and "gene" in cdf.columns:
-                for gene, grp in cdf.groupby("gene"):
-                    hets = grp[grp["zygosity"] == "HET"]
-                    if len(hets) >= 2:
-                        recs = hets.to_dict("records")
-                        for i in range(len(recs)):
-                            for j in range(i + 1, len(recs)):
-                                pairs_to_check.append({
-                                    "category": "CLINICAL_COMPHET",
-                                    "gene": str(gene),
-                                    "chrom": str(recs[i]["chrom"]),
-                                    "var1": f"{recs[i]['variant_id']} ({recs[i].get('rsid', '.')})",
-                                    "pos1": int(recs[i]["pos"]),
-                                    "ref1": str(recs[i]["ref"]),
-                                    "alt1": str(recs[i]["alt"]),
-                                    "var2": f"{recs[j]['variant_id']} ({recs[j].get('rsid', '.')})",
-                                    "pos2": int(recs[j]["pos"]),
-                                    "ref2": str(recs[j]["ref"]),
-                                    "alt2": str(recs[j]["alt"]),
-                                })
-        except pd.errors.EmptyDataError:
-            pass
+    cdf = load_comphet_hets(rep_dir)
+    if cdf is not None and not cdf.empty and "gene" in cdf.columns:
+        for gene, grp in cdf.groupby("gene"):
+            hets = grp[grp["zygosity"] == "HET"]
+            if len(hets) >= 2:
+                recs = hets.to_dict("records")
+                for i in range(len(recs)):
+                    for j in range(i + 1, len(recs)):
+                        pairs_to_check.append({
+                            "category": "CLINICAL_COMPHET",
+                            "gene": str(gene),
+                            "chrom": str(recs[i]["chrom"]),
+                            "var1": f"{recs[i]['variant_id']} ({recs[i].get('rsid', '.')})",
+                            "pos1": int(recs[i]["pos"]),
+                            "ref1": str(recs[i]["ref"]),
+                            "alt1": str(recs[i]["alt"]),
+                            "var2": f"{recs[j]['variant_id']} ({recs[j].get('rsid', '.')})",
+                            "pos2": int(recs[j]["pos"]),
+                            "ref2": str(recs[j]["ref"]),
+                            "alt2": str(recs[j]["alt"]),
+                        })
 
     # 2. Check MTHFR C677T (rs1801133) + A1298C (rs1801131) if both are HET
     tm_tsv = rep_dir / "targeted_markers.tsv"

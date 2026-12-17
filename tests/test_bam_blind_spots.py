@@ -729,6 +729,67 @@ def test_check_candidate_phasing_ignores_single_het_mthfr_and_empty_comphet(step
     assert step10.check_candidate_phasing(tmp_path / "none.bam", rep, True) == []
 
 
+_STEP4_COMPHET = (
+    "gene\tzygosity\tchrom\tpos\tref\talt\tvariant_id\trsid\tpotential_comphet\n"
+    "GENEA\tHET\tchr1\t1000\tA\tC\tv1\trs1\tTrue\n"
+    "GENEA\tHET\tchr1\t1040\tG\tT\tv2\trs2\tTrue\n"
+    "GENEA\tHET\tchr1\t1080\tC\tA\tv3\trs3\tTrue\n"
+)
+
+
+def test_phasing_pairs_only_hets_step5_still_flags(step10, tmp_path: Path) -> None:
+    # Step 5 cleared the flag on v3 (common or artifact), lists v1 in two buckets, and leaves a cell blank;
+    # only v1 + v2 remain a pair, once
+    rep = tmp_path / "rep"
+    rep.mkdir()
+    (rep / "snp_indel_hom_hemi_comphet.tsv").write_text(_STEP4_COMPHET, encoding="utf-8")
+    (rep / "carrier_screening_plp_enriched.tsv").write_text(
+        "primary_bucket\tgene\tzygosity\tchrom\tpos\tref\talt\tvariant_id\trsid\tpotential_comphet\n"
+        "hom_hemi_comphet\tGENEA\tHET\tchr1\t1000\tA\tC\tv1\trs1\tTrue\n"
+        "incidental_ad_acmg\tGENEA\tHET\tchr1\t1000\tA\tC\tv1\trs1\tTrue\n"
+        "hom_hemi_comphet\tGENEA\tHET\tchr1\t1040\tG\tT\tv2\trs2\tTrue\n"
+        "carrier_ar_xl\tGENEA\tHET\tchr1\t1080\tC\tA\tv3\trs3\tFalse\n"
+        "carrier_ar_xl\tGENEB\tHET\tchr1\t5000\tA\tG\tv4\trs4\t\n"
+        "carrier_ar_xl\tGENEB\tHET\tchr1\t5040\tA\tG\tv5\trs5\tFalse\n",
+        encoding="utf-8",
+    )
+    hets = step10.load_comphet_hets(rep)
+    assert list(hets["variant_id"]) == ["v1", "v2"]
+
+    bam = _write_bam(tmp_path / "chr.bam", [("chr1", 10_000)], [_phase_read(f"c{i}", "C", "T") for i in range(3)])
+    rows = step10.check_candidate_phasing(bam, rep, has_chr=True)
+    assert [(r["var1"], r["var2"]) for r in rows] == [("v1 (rs1)", "v2 (rs2)")]
+
+
+def test_phasing_skips_pairs_step5_dropped_entirely(step10, tmp_path: Path) -> None:
+    rep = tmp_path / "rep"
+    rep.mkdir()
+    (rep / "snp_indel_hom_hemi_comphet.tsv").write_text(_STEP4_COMPHET, encoding="utf-8")
+    (rep / "carrier_screening_plp_enriched.tsv").write_text(
+        _STEP4_COMPHET.replace("\tTrue\n", "\tFalse\n"), encoding="utf-8"
+    )
+    assert step10.check_candidate_phasing(tmp_path / "none.bam", rep, True) == []
+
+    # An empty Step 5 table (no P/LP rows at all) means no pairs, not a fall-back to Step 4
+    (rep / "carrier_screening_plp_enriched.tsv").write_text("\n", encoding="utf-8")
+    assert step10.load_comphet_hets(rep) is None
+
+
+def test_phasing_falls_back_to_step4_without_a_current_step5_table(step10, tmp_path: Path) -> None:
+    rep = tmp_path / "rep"
+    rep.mkdir()
+    step4 = rep / "snp_indel_hom_hemi_comphet.tsv"
+    step4.write_text(_STEP4_COMPHET, encoding="utf-8")
+    assert list(step10.load_comphet_hets(rep)["variant_id"]) == ["v1", "v2", "v3"]  # Step 5 not run
+
+    # A Step 5 table older than Step 4's output was made from an earlier Step 4 run
+    step5 = rep / "carrier_screening_plp_enriched.tsv"
+    step5.write_text(_STEP4_COMPHET.replace("\tTrue\n", "\tFalse\n"), encoding="utf-8")
+    old = step4.stat().st_mtime - 60
+    os.utime(step5, (old, old))
+    assert list(step10.load_comphet_hets(rep)["variant_id"]) == ["v1", "v2", "v3"]
+
+
 # --------------------------------------------------------------------------------- report rendering
 
 

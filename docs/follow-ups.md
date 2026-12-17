@@ -326,12 +326,14 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       text recommends FMR1 for the female partner only. Recommend: FMR1 for the female partner only, SMN1 for either.
       The owner approved the other question and left this one open. **Decided** (Owner, 12 Dec: D-7c). Done (#86).
 18. [ ] **Follow-ups from the 12 Dec improvement push.**
-    - [ ] Step 10 still reads Step 4's compound-het TSV for its phasing check, so pairs that Step 5 later drops (common
+    - [x] Step 10 still reads Step 4's compound-het TSV for its phasing check, so pairs that Step 5 later drops (common
       at BA1, or artifact-flagged) still get an extra phasing check there (after W-09, #71).
+      Done (PR #126): Step 10 pairs only hets Step 5 still flags; Step 4's file is the fallback without Step 5.
     - [ ] SV overlap uses GENCODE CDS bounds only (W-12, #73), so an SV that touches only a UTR is missed. A GTF loader
       for full gene bounds would close it.
-    - [ ] Step 7 still stops when a gene's contig is missing from a file; Step 8 now shows "Not checked" instead
+    - [x] Step 7 still stops when a gene's contig is missing from a file; Step 8 now shows "Not checked" instead
       (W-17, #74).
+      Already true: Step 7 keeps going (#36 coverage audit, #47 markers); it reads such a gene as 100% no-call.
     - [ ] The PharmCAT input withholds non-PASS records as no-calls (W-04, #62), but its stats don't count how many
       were withheld.
     - [ ] Snapshot side effects for the next "what changed" report: single-het recessive ACMG loss-of-function variants
