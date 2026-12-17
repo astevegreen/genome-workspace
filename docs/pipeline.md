@@ -33,6 +33,11 @@ A sample whose run fails (a Step 3 failure included) doesn't stop the other samp
 what failed and exits 1 at the end. That sample's reports may be from an earlier run, and the couple and Step 13 reports
 say so.
 
+`run_sample.sh` records each step's outcome (ok, skipped or failed, with a reason) in `results/<label>/run_status.json`
+as the step finishes, so its own Step 12 front page (`00_start_here.md`) lists this run's skipped and failed steps. When
+every sample ran, the annual run's last line lists the steps that failed or were skipped unexpectedly. Skips by design
+are left out: Step 9 while the PRS references are not built, and Step 10 while no alignment file is linked.
+
 ## 2. Running Individual Steps
 
 First-time setup of the Python environment (WSL2 Ubuntu; CI runs `uv sync --frozen --python 3.12`; `.python-version` pins 3.12):

@@ -105,13 +105,33 @@ def test_sample_page_names_stale_offline_and_set_aside_results(tree):
 
 
 def test_previous_runs_status_is_not_used(tree):
-    """During run_sample.sh's own Step 12 the run_status.json on disk is the previous run's (older than reports)."""
+    """A run_status.json older than a report (a step run on its own since) does not describe that report's run."""
     d = _sample_dir(tree, status_written=STARTED - 50, steps={"step_09": {"state": "skipped", "reason": "old run"}})
     _md(d / "carrier_screening_report.md", "# c\n\n**Run date:** 2030-02-03\n", STARTED + 100)
     page = _page(tree, "sample_a")
     assert "**Run date:** 2030-02-03" in page
     assert "old run" not in page
-    assert "Which reports this run refreshed is not known yet" in page
+    assert ("Which reports the latest run refreshed is not known: a report here is newer than `run_status.json`"
+            in page)
+
+
+def test_sample_page_without_run_status(tree):
+    _sample_dir(tree)
+    (tree.parent / "sample_a" / "run_status.json").unlink()
+    page = _page(tree, "sample_a")
+    assert "`run_sample.sh` has written no `run_status.json` for this sample." in page
+
+
+def test_status_written_during_the_run_lists_its_steps(tree):
+    """run_sample.sh rewrites run_status.json after each step, so during its own Step 12 it is newer than the
+    reports and still "in_progress": the page lists this run's skipped and failed steps."""
+    _sample_dir(tree, steps={"step_10": {"state": "failed", "reason": "synthetic failure"}})
+    status = tree.parent / "sample_a" / "run_status.json"
+    _json(status, {**json.loads(status.read_text(encoding="utf-8")), "in_progress": True, "exit_code": None},
+          mtime=STARTED + 500)
+    page = _page(tree, "sample_a")
+    assert "- Step 10 failed in this run: synthetic failure." in page
+    assert "not known" not in page
 
 
 def test_step13_report_written_after_run_status_keeps_it_current(tree):
