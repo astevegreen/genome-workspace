@@ -367,9 +367,10 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       only unexpected skips. Recommend Option 2, as a small later fix. Done (PR #127).
     - The section 3 HLA line on the card still suggests running `setup_bam_tools.sh` when BAM results are withheld for
       identity QC. Option 1: leave. Option 2: reword in a later item. Recommend Option 2. Done (PR #124).
-21. [ ] **Step 8: male chrX hits in the pseudoautosomal regions.** A male partner's chrX ClinVar P/LP hit inside a
+21. [x] **Step 8: male chrX hits in the pseudoautosomal regions.** A male partner's chrX ClinVar P/LP hit inside a
     pseudoautosomal region is neither listed by Step 8 nor checked in the partner: the partner check skips chrX, and
     the male X-linked list (F-06, #86) leaves out PAR hits because he is not hemizygous there. A gap from before F-06.
+    Done (PR #125): a chrX hit in PAR1/PAR2, from either partner, now enters the section 3 partner check.
 22. [x] **Step 12 front page: record step outcomes before Step 12 runs.** `run_sample.sh` writes `run_status.json`
     only when it exits, so Step 12's `00_start_here` page (and `stale_banner`) cannot list the current run's skipped or
     failed steps. Recommendation: record each step's outcome as it finishes, before Step 12. (From F-14, PR #110.)
@@ -391,3 +392,11 @@ Filed by the overnight session on 30 Nov 2026. These wait on the owner and are n
       Recommend Option 1. **Decided 12 Dec: Option 1, kept as built.**
     - Report wording questions in PR bodies #101-#117. **Decided 12 Dec:** a borderline repeat inside parentheses in
       the couple report reads `(INTERMEDIATE, borderline)`; every other wording stays as built.
+24. [ ] **Owner wording questions from item 21 (PR #125).** Step 8 now checks a chrX hit inside a pseudoautosomal
+    region in the partner, like an autosomal hit. The recommendation leads each item.
+    - Section 3's intro still reads "For every non-X/MT gene where one partner carries...", which now leaves out the
+      PAR genes it checks. Option 1: "For every autosomal or pseudoautosomal gene...". Option 2: keep. Recommend
+      Option 1.
+    - A female partner's PAR hit is still also listed in section 4a (maternal X-linked), whose caption gives a 50% risk
+      to male offspring whatever the father carries; that does not hold at a diploid PAR locus. Option 1: leave PAR
+      hits out of 4a, as 4d already does for the male. Option 2: keep them with a footnote. Recommend Option 1.
