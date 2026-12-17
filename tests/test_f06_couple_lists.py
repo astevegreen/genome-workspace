@@ -178,6 +178,67 @@ def test_male_pseudoautosomal_hit_is_not_called_hemizygous() -> None:
     assert step8.male_x_linked_hits([par, _hit("GENEXL"), _hit("GENEAR")]) == [_hit("GENEXL")]
 
 
+# Item 21: a chrX hit inside a pseudoautosomal region is diploid in both sexes, so it is checked in the
+# partner like an autosomal hit; other chrX hits are not
+HEADING_3 = "## 3. Reciprocal Partner-Gene Audit & Rare/Novel Coding Variant Rescue"
+PAR1_POS, PAR2_POS = 1_000_000, 155_800_000
+
+
+def _rescue_rows(report: str) -> list[str]:
+    return [ln for ln in _section(report, HEADING_3) if ln.startswith("| **")]
+
+
+def _add_par_gene(root: Path) -> None:
+    with gzip.open(root / "data" / "reference" / "gencode.v46.cds.nochr.bed.gz", "at", encoding="utf-8") as f:
+        f.write(f"X\t{PAR1_POS - 50}\t{PAR1_POS + 50}\tGENEPAR\n")
+
+
+def test_partner_check_pairs_take_pseudoautosomal_hits_from_either_partner() -> None:
+    m_par1 = _hit("GENEPAR", pos=PAR1_POS, moi="AR")
+    f_par2 = _hit("GENEPAR2", pos=PAR2_POS, moi="AR")
+    pairs = step8.partner_check_pairs(
+        [m_par1, _hit("GENEXL"), _hit("GENEAR"), _hit("GENEMT")], [f_par2, _hit("GENEXL")], MALE, FEMALE
+    )
+    assert pairs == [(MALE, FEMALE, m_par1), (MALE, FEMALE, _hit("GENEAR")), (FEMALE, MALE, f_par2)]
+
+
+def test_par_edges_and_variant_id_fallback() -> None:
+    for (a, b) in step8.GRCH38_X_PARS:
+        assert step8.in_x_par(_hit("G", pos=a)) and step8.in_x_par(_hit("G", pos=b))
+        assert not step8.in_x_par(_hit("G", pos=a - 1)) and not step8.in_x_par(_hit("G", pos=b + 1))
+    no_pos = {**_hit("G", pos=PAR1_POS), "pos": None}
+    assert step8.in_x_par(no_pos)
+    assert not step8.in_x_par(_hit("G", pos=PAR1_POS, chrom="1"))
+
+
+def test_male_pseudoautosomal_hit_is_checked_in_the_partner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _setup(tmp_path, [_hit("GENEPAR", pos=PAR1_POS, moi="AR")], [])
+    _add_par_gene(tmp_path)
+    report, _ = _run(monkeypatch, tmp_path)
+    (row,) = _rescue_rows(report)
+    assert "**Sample_A** | **GENEPAR** | AR |" in row and "`X-1000000-A-G`" in row
+    assert "| Partner_B |" in row and "Not checked" not in row
+    # Still not called hemizygous
+    assert _section(report, HEADING_4D) == ["_None identified._", ""]
+
+
+def test_female_pseudoautosomal_hit_is_checked_in_the_male(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _setup(tmp_path, [], [_hit("GENEPAR", pos=PAR1_POS, moi="AR")])
+    _add_par_gene(tmp_path)
+    report, _ = _run(monkeypatch, tmp_path)
+    (row,) = _rescue_rows(report)
+    assert "**Partner_B** | **GENEPAR** | AR |" in row and "| Sample_A |" in row
+
+
+def test_non_par_x_hits_are_still_not_checked_in_the_partner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, [_hit("GENEXL")], [_hit("GENEXL", pos=60_000_000)])
+    report, _ = _run(monkeypatch, tmp_path)
+    assert _rescue_rows(report) == []
+    assert any("**GENEXL**" in ln for ln in _section(report, HEADING_4D))
+
+
 # ---------------------------------------------------------------------------
 # (b) the 25% list keeps AR, AD/AR and UNKNOWN; AD, XL and MT move to their own list
 # ---------------------------------------------------------------------------
