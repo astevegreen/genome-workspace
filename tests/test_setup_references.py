@@ -61,7 +61,8 @@ def tree(tmp_path):
     ref.mkdir(parents=True)
     for name in ("GRCh38.primary_assembly.fa.bgz", "GRCh38.primary_assembly.fa.bgz.fai",
                  "gencode.v50.basic.annotation.gtf.gz", "gencode.v50.cds.nochr.bed.gz",
-                 "gencode.v50.cds.nochr.bed.gz.tbi", "clinvar_GRCh38.vcf.gz", "clinvar_GRCh38.vcf.gz.tbi",
+                 "gencode.v50.cds.nochr.bed.gz.tbi", "gencode.v50.genes.nochr.bed.gz",
+                 "gencode.v50.genes.nochr.bed.gz.tbi", "clinvar_GRCh38.vcf.gz", "clinvar_GRCh38.vcf.gz.tbi",
                  "clinvar_GRCh38.norm.vcf.gz", "clinvar_GRCh38.norm.vcf.gz.tbi",
                  "clinvar_clinical.norm.vcf.gz", "clinvar_clinical.norm.vcf.gz.tbi"):
         (ref / name).write_text("old", encoding="utf-8")
@@ -153,3 +154,34 @@ def test_failed_custom_normalization_keeps_the_previous_good_file(custom):
     custom["env"]["FAKE_NORM_FAIL"] = "1"
     assert _run(custom).returncode != 0
     assert (ref / "custom_clinical.norm.vcf.gz").read_text(encoding="utf-8") == "previous"
+
+
+def _gtf_row(chrom, feature, start, end, gene):
+    return f'{chrom}\tHAVANA\t{feature}\t{start}\t{end}\t.\t+\t.\tgene_id "G1"; gene_name "{gene}";\n'
+
+
+def test_gene_bounds_bed_is_built_from_the_gtf_with_utrs(tree):
+    """The gene-bounds BED (W-12 follow-up) spans whole `gene` features; the CDS BED only coding exons."""
+    import gzip
+
+    _gencc_body(tree, GOOD_HEADER)
+    ref = tree["ref"]
+    for name in ("gencode.v50.cds.nochr.bed.gz", "gencode.v50.cds.nochr.bed.gz.tbi",
+                 "gencode.v50.genes.nochr.bed.gz", "gencode.v50.genes.nochr.bed.gz.tbi"):
+        (ref / name).unlink()
+    with gzip.open(ref / "gencode.v50.basic.annotation.gtf.gz", "wt", encoding="utf-8") as f:
+        f.write("##description: synthetic\n")
+        f.write(_gtf_row("chr1", "gene", 1001, 9500, "GENESV"))
+        f.write(_gtf_row("chr1", "UTR", 1001, 4000, "GENESV"))
+        f.write(_gtf_row("chr1", "CDS", 4001, 4500, "GENESV"))
+        f.write(_gtf_row("chr1", "CDS", 8801, 9000, "GENESV"))
+        f.write(_gtf_row("chrM", "gene", 1, 70, "GENEMT"))
+        f.write(_gtf_row("chrUn_KI270302v1", "gene", 1, 500, "GENEUN"))  # non-primary contig: left out
+    proc = _run(tree)
+    assert proc.returncode == 0, proc.stderr
+    # the bgzip stub is `cat`, so both BEDs are plain text here
+    genes = (ref / "gencode.v50.genes.nochr.bed.gz").read_text(encoding="utf-8").splitlines()
+    assert genes == ["1\t1000\t9500\tGENESV", "MT\t0\t70\tGENEMT"]
+    cds = (ref / "gencode.v50.cds.nochr.bed.gz").read_text(encoding="utf-8").splitlines()
+    assert cds == ["1\t4000\t4500\tGENESV", "1\t8800\t9000\tGENESV"]
+    assert (ref / "gencode.v50.genes.nochr.bed.gz.tbi").exists() and not list(ref.glob("*.part"))

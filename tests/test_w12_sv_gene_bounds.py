@@ -29,6 +29,9 @@ def _load(filename: str, name: str):
 
 step4 = _load("04_carrier_screen.py", "w12_step04")
 
+from lib import genomics  # noqa: E402
+from lib.constants import gencode_gene_bed_name  # noqa: E402
+
 _REV = "CLNREVSTAT=criteria_provided,_multiple_submitters,_no_conflicts"
 _HEADER = [
     "##fileformat=VCFv4.2",
@@ -46,7 +49,9 @@ _HEADER = [
     "##contig=<ID=2,length=10000000>",
 ]
 
-# GENESV: ClinVar P/LP positions span 5050-5080; its GENCODE CDS runs 4001-9000 (BED 4000-9000)
+# GENESV: ClinVar P/LP positions span 5050-5080; its GENCODE CDS runs 4001-9000 (BED 4000-9000) and the whole gene,
+# UTRs included, 3001-9500 (BED 3000-9500)
+_GENE_ROWS = "1\t3000\t9500\tGENESV\n1\t50000\t52000\tOTHERGENE\n"
 _CLINVAR_SPAN = {"1": [(5050, 5080, "GENESV", 2)], "2": [(3000, 3010, "GENENC", 1)]}
 _CDS_ROWS = "1\t4000\t4500\tGENESV\n1\t8800\t9000\tGENESV\n1\t50000\t51000\tOTHERGENE\n"
 
@@ -121,7 +126,7 @@ def test_fallback_gene_still_matches_on_its_clinvar_span(tmp_path: Path) -> None
 
 # ---------------------------------------------------------------- main() wiring
 
-def _build_repo(root: Path, with_cds: bool) -> None:
+def _build_repo(root: Path, with_cds: bool, with_genes: bool = False) -> None:
     ref = root / "data" / "reference"
     ref.mkdir(parents=True)
     _vcf(ref / "clinvar_GRCh38.norm.vcf.gz", [
@@ -133,11 +138,17 @@ def _build_repo(root: Path, with_cds: bool) -> None:
         "GENESV\tDefinitive\tAutosomal recessive\tSynthetic disorder\n", encoding="utf-8")
     if with_cds:
         _cds_bed(ref / step4.GENCODE_CDS_BED_NAME)
+    if with_genes:
+        _cds_bed(ref / gencode_gene_bed_name(), _GENE_ROWS)
     proc = root / "data" / "processed" / "sample_a"
     proc.mkdir(parents=True)
     _vcf(proc / "snp_indel.variants.norm.vcf.gz", [])
     _vcf(proc / "cnv.vcf.gz", [])
-    _vcf(proc / "sv.vcf.gz", [_sv_del(8000, 8200, "MantaDEL:inGene"), _sv_del(20000, 20500, "MantaDEL:outside")])
+    _vcf(proc / "sv.vcf.gz", [
+        _sv_del(8000, 8200, "MantaDEL:inGene"),
+        _sv_del(9200, 9300, "MantaDEL:utrOnly"),  # past the last CDS base (9000), inside the gene's 3' UTR
+        _sv_del(20000, 20500, "MantaDEL:outside"),
+    ])
 
 
 @pytest.mark.parametrize(("with_cds", "expected"), [(True, ["MantaDEL:inGene"]), (False, [])])
@@ -154,3 +165,47 @@ def test_main_screens_svs_against_gene_bounds(
 
     raw = json.loads((tmp_path / "results/reports/sample_a/carrier_screen_raw.json").read_text(encoding="utf-8"))
     assert [r["call_id"] for r in raw["cnv_sv_overlaps"]] == expected
+
+
+def test_main_uses_the_gene_bounds_bed_so_a_utr_only_sv_is_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _build_repo(tmp_path, with_cds=True, with_genes=True)
+    monkeypatch.setattr(step4, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(step4, "REFERENCE_DIR", tmp_path / "data" / "reference")
+    monkeypatch.setattr(step4, "GENCC_MIN_GENES", 1)
+    monkeypatch.setattr(step4.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(sys, "argv", ["04", "--sample", "sample_a"])
+    step4.main()
+
+    raw = json.loads((tmp_path / "results/reports/sample_a/carrier_screen_raw.json").read_text(encoding="utf-8"))
+    assert [r["call_id"] for r in raw["cnv_sv_overlaps"]] == ["MantaDEL:inGene", "MantaDEL:utrOnly"]
+    out = capsys.readouterr().out
+    assert "use GENCODE gene bounds" in out and "gene-bounds BED is not built yet" not in out
+
+
+# ---------------------------------------------------------------- resolve_gencode_gene_bounds
+
+def test_resolver_prefers_the_gene_bed_and_notes_the_cds_fallback_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(genomics, "_GENCODE_GENE_BED_NOTED", set())
+    cds = _cds_bed(tmp_path / step4.GENCODE_CDS_BED_NAME)
+    assert genomics.resolve_gencode_gene_bounds(tmp_path) == (cds, "CDS")
+    assert genomics.resolve_gencode_gene_bounds(tmp_path) == (cds, "CDS")
+    out = capsys.readouterr().out
+    assert out.count("gene-bounds BED is not built yet") == 1
+    assert "setup_references.sh --refresh" in out
+
+    genes = _cds_bed(tmp_path / gencode_gene_bed_name(), _GENE_ROWS)
+    assert genomics.resolve_gencode_gene_bounds(tmp_path) == (genes, "gene")
+    assert capsys.readouterr().out == ""
+
+
+def test_resolver_follows_the_cds_release_in_use(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # only the fallback release is built: its gene BED is the one used, never the current release's name
+    monkeypatch.setattr(genomics, "_GENCODE_FALLBACK_NOTED", {tmp_path})
+    old = genomics.GENCODE_FALLBACK_RELEASE
+    _cds_bed(tmp_path / genomics.gencode_cds_bed_name(old))
+    genes = _cds_bed(tmp_path / gencode_gene_bed_name(old), _GENE_ROWS)
+    assert genomics.resolve_gencode_gene_bounds(tmp_path) == (genes, "gene")
