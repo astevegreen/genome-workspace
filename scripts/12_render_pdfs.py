@@ -93,8 +93,9 @@ WRITTEN_AFTER_RUN_STATUS = frozenset({START_HERE, "changes_since_last_run.md"})
 def run_status_is_current(rep_dir: Path, status_path: Path) -> bool:
     """Whether run_status.json belongs to the run that wrote these reports.
 
-    run_sample.sh writes it when it exits, so during that script's own Step 12 the file on disk is the previous
-    run's: then a report of this run is newer than it. Step 13's report is written later and does not count.
+    run_sample.sh rewrites it after every step, so during its own Step 12 it is newer than every report of the run.
+    A report newer than it was written by a step run on its own since; Step 13's report is written later and does
+    not count.
     """
     try:
         written = status_path.stat().st_mtime
@@ -106,8 +107,9 @@ def run_status_is_current(rep_dir: Path, status_path: Path) -> bool:
 
 def _sample_status_lines(rep_dir: Path, status_path: Path, reports: list[tuple[str, str]]) -> list[str]:
     if not run_status_is_current(rep_dir, status_path):
-        lines = ["- Which reports this run refreshed is not known yet: `run_status.json` is written when "
-                 "`run_sample.sh` finishes, and the annual run's final Step 12 lists them."]
+        why = ("a report here is newer than `run_status.json`, so a step was run on its own after `run_sample.sh`"
+               if status_path.exists() else "`run_sample.sh` has written no `run_status.json` for this sample")
+        lines = [f"- Which reports the latest run refreshed is not known: {why}."]
         return lines + _rerender_lines(rep_dir) + _set_aside_lines(rep_dir)
     lines = []
     for name, _ in reports:

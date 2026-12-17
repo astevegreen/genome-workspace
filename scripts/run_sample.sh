@@ -52,31 +52,41 @@ THREADS="${THREADS:-4}"
 
 mkdir -p "${PROCESSED_DIR}" "${QC_DIR}" "results/reports/${LABEL}" "data/alignments/${LABEL}"
 
-# Per-step status for this run, written to results/<label>/run_status.json (temp file + mv) when the script exits, also
-# after a fatal step: ok, skipped or failed, with a short reason. Steps 9 and 10 stay non-fatal; this only records them.
+# Per-step status for this run in results/<label>/run_status.json: ok, skipped or failed, with a short reason. A skip
+# by design (no PRS references built, no alignment linked) also carries "expected": true, so the annual run's last
+# line leaves it out. The file is rewritten (temp file + mv) at the start, after every step, so Step 12's front page
+# reads this run's outcomes, and when the script exits, also after a fatal step: "in_progress" is true and
+# "exit_code" null until then. Steps 9 and 10 stay non-fatal; this only records them.
 RUN_STARTED_EPOCH="$(date +%s)"  # Step 12 compares each report's mtime with this to flag reports not refreshed in this run
 STATUS_DIR="results/${LABEL}"
 STATUS_FILE="${STATUS_DIR}/run_status.json"
 STEP_STATUS=()
 json_str() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
-record_step() {  # record_step <step number> <ok|skipped|failed> <reason>
-  STEP_STATUS+=("$(printf '    "step_%02d": {"state": "%s", "reason": "%s"}' "$1" "$2" "$(json_str "$3")")")
-}
-write_run_status() {
-  local code=$?
-  trap - EXIT
+write_status_file() {  # write_status_file <in_progress: true|false> <exit code, or null>
   mkdir -p "${STATUS_DIR}"
   local tmp="${STATUS_FILE}.tmp.$$" i
   {
-    printf '{\n  "label": "%s",\n  "run_date": "%s",\n  "started_at": %d,\n  "exit_code": %d,\n  "steps": {\n' \
-      "$(json_str "${LABEL}")" "$(date +%F)" "${RUN_STARTED_EPOCH}" "${code}"
+    printf '{\n  "label": "%s",\n  "run_date": "%s",\n  "started_at": %d,\n  "in_progress": %s,\n  "exit_code": %s,\n  "steps": {\n' \
+      "$(json_str "${LABEL}")" "$(date +%F)" "${RUN_STARTED_EPOCH}" "$1" "$2"
     for i in "${!STEP_STATUS[@]}"; do
       if [[ "${i}" -lt $((${#STEP_STATUS[@]} - 1)) ]]; then printf '%s,\n' "${STEP_STATUS[$i]}"; else printf '%s\n' "${STEP_STATUS[$i]}"; fi
     done
     printf '  }\n}\n'
   } > "${tmp}" && mv -f "${tmp}" "${STATUS_FILE}"
+}
+record_step() {  # record_step <step number> <ok|skipped|failed> <reason> [expected]
+  local expected=""
+  [[ "${4:-}" == expected ]] && expected='"expected": true, '
+  STEP_STATUS+=("$(printf '    "step_%02d": {"state": "%s", %s"reason": "%s"}' "$1" "$2" "${expected}" "$(json_str "$3")")")
+  write_status_file true null
+}
+write_run_status() {
+  local code=$?
+  trap - EXIT
+  write_status_file false "${code}"
   exit "${code}"
 }
+write_status_file true null
 trap write_run_status EXIT
 
 # Move a skipped step's old report files aside (never deleted); a same-named file already there gets a date suffix.
@@ -201,7 +211,7 @@ if [[ -f "data/reference/prs/ref_distributions.json" ]]; then
 else
   # Not built: an old PRS report is stale, so it moves to superseded/ and Step 12 does not render it as if fresh
   set_aside_superseded polygenic_risk_report.md polygenic_risk_report.pdf polygenic_risk_scores.tsv polygenic_risk_scores.json
-  record_step 9 skipped "PRS reference distributions not built; any earlier PRS report moved to superseded/"
+  record_step 9 skipped "PRS reference distributions not built; any earlier PRS report moved to superseded/" expected
   echo "[${LABEL}] PRS reference distributions not built yet (run 'bash scripts/setup_prs_references.sh' to enable Step 9)."
 fi
 
@@ -219,7 +229,7 @@ elif [[ -n "${ALIGN_FOUND}" ]]; then
     record_step 10 failed "Step 10 exited with an error; earlier BAM results, if any, were not updated"
   fi
 else
-  record_step 10 skipped "no alignment file linked in data/alignments/${LABEL}/; earlier BAM results kept"
+  record_step 10 skipped "no alignment file linked in data/alignments/${LABEL}/; earlier BAM results kept" expected
   echo "[${LABEL}] No BAM/CRAM alignment file found in data/alignments/${LABEL}/ (skipping alignment-based blind-spot callers)."
 fi
 

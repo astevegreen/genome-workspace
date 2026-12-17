@@ -43,7 +43,7 @@ FEMALE_LABEL=""
 LABELS=()
 FAILED=()
 COUPLE_FAILED=()  # --run-failed options for Step 8
-NOTES=()          # skipped or failed steps that don't make the run fail, one line each
+NOTES=()          # failed or unexpectedly skipped steps that don't make the run fail, one line each
 # '|| [[ -n ... ]]': read fails on a last line without a newline, which would silently drop that sample
 while IFS=$'\t' read -r label sample_id sex _rest || [[ -n "${label}" ]]; do
   label="${label%$'\r'}"
@@ -56,10 +56,12 @@ while IFS=$'\t' read -r label sample_id sex _rest || [[ -n "${label}" ]]; do
     COUPLE_FAILED+=(--run-failed "${label}")
   fi
   LABELS+=("${label}")
-  # Steps run_sample.sh recorded as skipped or failed (results/<label>/run_status.json, one step per line)
+  # Steps run_sample.sh recorded as skipped or failed (results/<label>/run_status.json, one step per line); a skip by
+  # design ("expected": true: no PRS references built, no alignment linked) is left out
   if [[ -f "results/${label}/run_status.json" ]]; then
     while IFS= read -r note; do NOTES+=("${label}: ${note}"); done < <(
-      sed -n 's/^ *"step_0*\([0-9]*\)": {"state": "\(skipped\|failed\)", "reason": "\(.*\)"}.*$/step \1 \2: \3/p' \
+      sed -n -e '/"expected": true/d' \
+        -e 's/^ *"step_0*\([0-9]*\)": {"state": "\(skipped\|failed\)", "reason": "\(.*\)"}.*$/step \1 \2: \3/p' \
         "results/${label}/run_status.json")
   fi
   if [[ "${sex}" == "M" && -z "${MALE_LABEL}" ]]; then
