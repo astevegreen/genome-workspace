@@ -164,4 +164,9 @@ def gencode_cds_bed_name(release: str = GENCODE_RELEASE) -> str:
     return f"gencode.v{release}.cds.nochr.bed.gz"
 
 
+def gencode_gene_bed_name(release: str = GENCODE_RELEASE) -> str:
+    """File name of the GENCODE gene-bounds BED (whole `gene` features, UTRs included) for one release."""
+    return f"gencode.v{release}.genes.nochr.bed.gz"
+
+
 GENCODE_CDS_BED_NAME = gencode_cds_bed_name()

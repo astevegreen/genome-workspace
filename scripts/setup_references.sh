@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Unified Reference Setup & Annual Refresh Script
-# Downloads/indexes static GRCh38 references (FASTA, GENCODE CDS BED) once,
+# Downloads/indexes static GRCh38 references (FASTA, GENCODE CDS and gene-bounds BEDs) once,
 # and downloads/normalizes dynamic clinical databases (NCBI ClinVar GRCh38, GenCC).
 #
 # Usage:
@@ -119,6 +119,26 @@ GENCODE_FALLBACK_RELEASE="46"
 GTF_URL="https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_${GENCODE_RELEASE}/gencode.v${GENCODE_RELEASE}.basic.annotation.gtf.gz"
 GTF_GZ="${REFERENCE_DIR}/gencode.v${GENCODE_RELEASE}.basic.annotation.gtf.gz"
 CDS_BED_GZ="${REFERENCE_DIR}/gencode.v${GENCODE_RELEASE}.cds.nochr.bed.gz"
+# Gene bounds (first to last base of each `gene` feature, UTRs included) for Step 4's CNV/SV overlap
+GENE_BED_GZ="${REFERENCE_DIR}/gencode.v${GENCODE_RELEASE}.genes.nochr.bed.gz"
+# GTF -> 4-column no-"chr" BED (chrom, 0-based start, end, gene_name) of one feature type (awk -v feature=...)
+GTF_TO_BED_AWK='
+  $0 !~ /^#/ && $3 == feature {
+    chr = $1
+    sub(/^chr/, "", chr)
+    if (chr == "M") chr = "MT"
+    if (chr ~ /^([1-9]|1[0-9]|2[0-2]|X|Y|MT)$/) {
+      gene = ""
+      # Two-argument match() so mawk (the default awk on Ubuntu without gawk) runs this too
+      if (match($9, /gene_name "[^"]+"/)) gene = substr($9, RSTART + 11, RLENGTH - 12)
+      if (gene != "") {
+        start = $4 - 1
+        if (start < 0) start = 0
+        print chr "\t" start "\t" $5 "\t" gene
+      }
+    }
+  }
+'
 OLD_CDS_BED_GZ="${REFERENCE_DIR}/gencode.v${GENCODE_FALLBACK_RELEASE}.cds.nochr.bed.gz"
 if [[ "${REFRESH}" -eq 0 && ! -f "${CDS_BED_GZ}" && -f "${OLD_CDS_BED_GZ}" ]]; then
   echo "[2/4] GENCODE v${GENCODE_FALLBACK_RELEASE} CDS BED kept until a --refresh builds v${GENCODE_RELEASE}: ${OLD_CDS_BED_GZ}"
@@ -130,29 +150,24 @@ else
   if [[ ! -f "${CDS_BED_GZ}" || ! -f "${CDS_BED_GZ}.tbi" ]]; then
     echo "[2/4] Extracting harmonized GENCODE v${GENCODE_RELEASE} CDS BED..."
     gzip -dc "${GTF_GZ}" \
-      | awk -F'\t' '
-        $0 !~ /^#/ && $3 == "CDS" {
-          chr = $1
-          sub(/^chr/, "", chr)
-          if (chr == "M") chr = "MT"
-          if (chr ~ /^([1-9]|1[0-9]|2[0-2]|X|Y|MT)$/) {
-            gene = ""
-            # Two-argument match() so mawk (the default awk on Ubuntu without gawk) runs this too
-            if (match($9, /gene_name "[^"]+"/)) gene = substr($9, RSTART + 11, RLENGTH - 12)
-            if (gene != "") {
-              start = $4 - 1
-              if (start < 0) start = 0
-              print chr "\t" start "\t" $5 "\t" gene
-            }
-          }
-        }
-      ' \
+      | awk -F'\t' -v feature=CDS "${GTF_TO_BED_AWK}" \
       | sort -k1,1 -k2,2n -k3,3n -u \
       | bgzip -c > "${CDS_BED_GZ}.part"
     mv -f "${CDS_BED_GZ}.part" "${CDS_BED_GZ}"
     tabix -f -p bed "${CDS_BED_GZ}"
   else
     echo "[2/4] GENCODE v${GENCODE_RELEASE} CDS BED ready: ${CDS_BED_GZ}"
+  fi
+  if [[ ! -f "${GENE_BED_GZ}" || ! -f "${GENE_BED_GZ}.tbi" ]]; then
+    echo "[2/4] Extracting GENCODE v${GENCODE_RELEASE} gene bounds BED..."
+    gzip -dc "${GTF_GZ}" \
+      | awk -F'\t' -v feature=gene "${GTF_TO_BED_AWK}" \
+      | sort -k1,1 -k2,2n -k3,3n -u \
+      | bgzip -c > "${GENE_BED_GZ}.part"
+    mv -f "${GENE_BED_GZ}.part" "${GENE_BED_GZ}"
+    tabix -f -p bed "${GENE_BED_GZ}"
+  else
+    echo "[2/4] GENCODE v${GENCODE_RELEASE} gene bounds BED ready: ${GENE_BED_GZ}"
   fi
 fi
 

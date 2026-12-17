@@ -22,6 +22,7 @@ from .constants import (
     GENCODE_FALLBACK_RELEASE,
     GENCODE_RELEASE,
     gencode_cds_bed_name,
+    gencode_gene_bed_name,
 )
 
 
@@ -331,6 +332,8 @@ def reciprocal_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> fl
 
 # Reference folders whose GENCODE fallback note was already printed, so a step prints it once
 _GENCODE_FALLBACK_NOTED: set[Path] = set()
+# Reference folders whose missing gene-bounds BED note was already printed
+_GENCODE_GENE_BED_NOTED: set[Path] = set()
 
 
 def resolve_gencode_cds(reference_dir: Path, *, quiet: bool = False) -> tuple[Path, str]:
@@ -352,6 +355,26 @@ def resolve_gencode_cds(reference_dir: Path, *, quiet: bool = False) -> tuple[Pa
             )
         return fallback, f"v{GENCODE_FALLBACK_RELEASE}"
     return current, f"v{GENCODE_RELEASE}"
+
+
+def resolve_gencode_gene_bounds(reference_dir: Path, *, quiet: bool = False) -> tuple[Path, str]:
+    """Return (BED path, "gene" or "CDS") for Step 4's CNV/SV gene bounds.
+
+    The gene-bounds BED (whole GENCODE `gene` features, so UTRs count) of the same release as resolve_gencode_cds is
+    used when it exists. Otherwise the CDS BED is returned, so an SV that touches only a UTR is still missed, and one
+    console note says that `setup_references.sh --refresh` builds the gene-bounds BED.
+    """
+    cds_bed, release = resolve_gencode_cds(reference_dir, quiet=quiet)
+    gene_bed = reference_dir / gencode_gene_bed_name(release.removeprefix("v"))
+    if gene_bed.exists():
+        return gene_bed, "gene"
+    if not quiet and reference_dir not in _GENCODE_GENE_BED_NOTED:
+        _GENCODE_GENE_BED_NOTED.add(reference_dir)
+        print(
+            f"[GENCODE] Note: the GENCODE {release} gene-bounds BED is not built yet, so CNV/SV overlap uses CDS "
+            "bounds and misses an SV that touches only a UTR; `bash scripts/setup_references.sh --refresh` builds it."
+        )
+    return cds_bed, "CDS"
 
 
 def load_gencode_cds(

@@ -44,7 +44,7 @@ from lib.genomics import (
     load_gencode_cds,
     parse_info_str,
     parse_revstat_stars,
-    resolve_gencode_cds,
+    resolve_gencode_gene_bounds,
     resolve_gene_moi,
 )
 
@@ -259,12 +259,15 @@ def load_clinvar_index(
 def widen_to_gencode_gene_bounds(
     gene_intervals: dict[str, list[tuple[int, int, str, int]]],
     cds_bed_gz: Path,
+    bounds: str = "CDS",
 ) -> dict[str, list[tuple[int, int, str, int]]]:
     """Widen each P/LP gene's interval from its ClinVar span to its GENCODE gene bounds (audit S0308-7).
 
     The ClinVar span runs only from a gene's first to its last >=1* P/LP position, so a CNV/SV elsewhere in the
-    gene was missed. GENCODE bounds here are the first to last CDS base of the gene on that chromosome (from the
-    CDS BED Steps 5, 7 and 8 already use), so they cover every coding exon and the introns between them. The new
+    gene was missed. GENCODE bounds here are the first to last base of the gene on that chromosome, read from the
+    4-column BED `cds_bed_gz`: main() passes the gene-bounds BED (whole `gene` features, UTRs included) when
+    setup_references.sh has built it, and otherwise the CDS BED Steps 5, 7 and 8 use (coding exons and the introns
+    between them; `bounds` names which, for the console line). The new
     interval is the union of those bounds and the ClinVar span, so it is never narrower than before (ClinVar
     positions in a UTR or promoter stay covered). The gene list itself is unchanged: only genes that already have
     a >=1* P/LP ClinVar entry are screened.
@@ -306,8 +309,8 @@ def widen_to_gencode_gene_bounds(
     for chrom in widened:
         widened[chrom].sort()
     print(
-        f"[CNV/SV] Gene bounds: {n_gencode:,} P/LP genes use GENCODE CDS bounds; "
-        f"{n_fallback:,} without a CDS entry keep their ClinVar P/LP span."
+        f"[CNV/SV] Gene bounds: {n_gencode:,} P/LP genes use GENCODE {bounds} bounds; "
+        f"{n_fallback:,} without a {bounds} entry keep their ClinVar P/LP span."
     )
     return widened
 
@@ -724,7 +727,7 @@ def main() -> None:
     buckets = stratify_hits(hits)
 
     # Test CNV/SV overlap against each P/LP gene's GENCODE bounds, not only its span of ClinVar positions (S0308-7)
-    sv_gene_intervals = widen_to_gencode_gene_bounds(gene_intervals, resolve_gencode_cds(REFERENCE_DIR)[0])
+    sv_gene_intervals = widen_to_gencode_gene_bounds(gene_intervals, *resolve_gencode_gene_bounds(REFERENCE_DIR))
     cnv_sv_overlaps = screen_cnv_sv(cnv_vcf, sv_vcf, sv_gene_intervals, gencc_moi)
 
     for name, rows in buckets.items():
